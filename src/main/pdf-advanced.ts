@@ -31,7 +31,7 @@
  *   未遮盖的页保持原矢量页不受影响。
  */
 
-import { dialog, ipcMain, BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, BrowserWindow } from 'electron'
 import {
   degrees,
   PDFArray,
@@ -48,6 +48,7 @@ import fontkit from '@cantoo/fontkit'
 import { existsSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { writeFile } from 'node:fs/promises'
+import { isExecutableExt, isPathInside } from '@shared/path-guard'
 import { buildDocx } from './docx-writer'
 import { buildXlsx } from './xlsx-writer'
 import type {
@@ -1184,6 +1185,20 @@ async function exportWord(win: BrowserWindow | null, payload: ExportWordPayload)
   return { ok: true, path: target, info: { 页数: pages.length, 大小: buffer.length } }
 }
 
+/**
+ * 目标路径必须落在这些目录下（与主进程 isInsideUserWritable 同口径）。
+ */
+function isInsideWritableDir(p: string): boolean {
+  const bases = [
+    app.getPath('userData'),
+    app.getPath('documents'),
+    app.getPath('desktop'),
+    app.getPath('downloads'),
+    app.getPath('temp')
+  ]
+  return bases.some((b) => isPathInside(b, p))
+}
+
 async function saveBinary(win: BrowserWindow | null, payload: SaveBinaryPayload): Promise<ToolResult> {
   let target = payload.targetPath ? resolve(payload.targetPath) : ''
   if (!target) {
@@ -1196,6 +1211,34 @@ async function saveBinary(win: BrowserWindow | null, payload: SaveBinaryPayload)
     if (!picked) return { ok: false, canceled: true }
     target = picked
   }
+
+  /*
+   * ★ 安全：targetPath 来自渲染层。原实现只 resolve 就 writeFile，
+   *   等于把「任意路径、任意后缀写字节」借给渲染层。这里补三道校验。
+   */
+  const declared = String(payload.ext ?? '').replace(/^\.?/, '.').toLowerCase()
+  const actual = extname(target).toLowerCase()
+  if (isExecutableExt(declared) || isExecutableExt(actual)) {
+    return { ok: false, error: `不允许导出可执行文件（${actual || declared}）` }
+  }
+  /*
+   * 后缀用**白名单**而不是黑名单：黑名单永远补不全（.sh/.py/.psm1…），
+   * 而导出只可能产出下面这些文档格式，多出来的就是越权写。
+   */
+  const ALLOWED_SAVE_EXTS = new Set([
+    '.pdf', '.txt', '.md', '.html', '.htm', '.csv', '.json', '.xml',
+    '.docx', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.zip'
+  ])
+  if (!ALLOWED_SAVE_EXTS.has(actual)) {
+    return { ok: false, error: `不支持的导出格式：${actual || '(无后缀)'}` }
+  }
+  if (!isInsideWritableDir(target)) {
+    return { ok: false, error: '只能保存到文档 / 桌面 / 下载或本程序数据目录' }
+  }
+  if (!existsSync(dirname(target))) {
+    return { ok: false, error: `目录不存在：${dirname(target)}` }
+  }
+
   const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data)
   await writeFile(target, bytes)
   return { ok: true, path: target, info: { 大小: bytes.length } }

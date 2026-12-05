@@ -11,6 +11,7 @@
     "predev": "node scripts/copy-pdf-worker.mjs && node scripts/copy-ocr-assets.mjs",
     "build": "electron-vite build",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "node --experimental-strip-types --test tests/unit/*.test.ts",
     "patch:dpi": "node scripts/inject-dpi-manifest.mjs",
     "icons": "python tools/make-icons.py",
     "pack": "npm run build && electron-builder --win --x64 --dir",

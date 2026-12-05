@@ -34,8 +34,9 @@ import { app, net, shell } from 'electron'
  */
 const MAX_INSTALLER_BYTES = 300 * 1024 * 1024
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { isPathInside } from '@shared/path-guard'
 
 
 const MIRROR_ORIGIN = 'https://xn--6rso4u4lc86ad09c.top'
@@ -588,7 +589,22 @@ export async function downloadUpdate(
 
 /** 用系统默认方式打开安装包（不静默安装：装不装由用户点） */
 export async function installUpdate(path: string): Promise<{ ok: boolean; error?: string }> {
+  /*
+   * ★ 安全：path 来自渲染层，原实现只校验「以 .exe 结尾」就 shell.openPath，
+   *   等于把「执行本机任意 exe」借给了渲染层。现在要求它必须是本程序
+   *   更新目录里真实存在的文件 —— 只有 downloadUpdate 会往那里写。
+   */
   if (!path || !/\.exe$/i.test(path)) return { ok: false, error: '安装包路径不合法' }
-  const error = await shell.openPath(path)
+  let target: string
+  try {
+    target = resolve(path)
+  } catch {
+    return { ok: false, error: '安装包路径不合法' }
+  }
+  if (!existsSync(target)) return { ok: false, error: '安装包不存在' }
+  if (!isPathInside(updateDir(), target)) {
+    return { ok: false, error: '只能安装本程序下载目录里的安装包' }
+  }
+  const error = await shell.openPath(target)
   return error ? { ok: false, error } : { ok: true }
 }
