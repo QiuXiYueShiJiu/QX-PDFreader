@@ -1195,14 +1195,26 @@ async function exportWord(win: BrowserWindow | null, payload: ExportWordPayload)
  *   Windows / macOS 上 documents ≠ home，剔除动作对它们是无操作。
  */
 function isInsideWritableDir(p: string): boolean {
-  const home = normalizeForCompare(app.getPath('home'))
-  const bases = [
+  const home = app.getPath('home')
+  const homeKey = normalizeForCompare(home)
+  const raw = [
     app.getPath('userData'),
     app.getPath('documents'),
     app.getPath('desktop'),
     app.getPath('downloads'),
     app.getPath('temp')
-  ].filter((b) => Boolean(b) && normalizeForCompare(b) !== home)
+  ]
+  const bases = raw.filter((b) => Boolean(b) && normalizeForCompare(b) !== homeKey)
+  /*
+   * 退化后补回可用性：白名单被剔到只剩 userData / temp / Desktop 时，
+   * 用户找不到「存到我的文档」这个最常用落点。补上家目录下最常见的两个
+   * 子目录 —— 目录不存在时由后面的 existsSync 拦下，不会放大攻击面
+   * （它们仍是 home 的子目录，比「整个 home」窄一层）。
+   */
+  for (const sub of ['Documents', 'Downloads']) {
+    const cand = join(home, sub)
+    if (!bases.some((b) => normalizeForCompare(b) === normalizeForCompare(cand))) bases.push(cand)
+  }
   return bases.some((b) => isPathInside(b, p))
 }
 
