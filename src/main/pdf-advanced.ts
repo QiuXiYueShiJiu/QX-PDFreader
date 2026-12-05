@@ -48,7 +48,7 @@ import fontkit from '@cantoo/fontkit'
 import { existsSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { writeFile } from 'node:fs/promises'
-import { isExecutableExt, isPathInside } from '@shared/path-guard'
+import { isExecutableExt, isPathInside, normalizeForCompare } from '@shared/path-guard'
 import { buildDocx } from './docx-writer'
 import { buildXlsx } from './xlsx-writer'
 import type {
@@ -1187,15 +1187,22 @@ async function exportWord(win: BrowserWindow | null, payload: ExportWordPayload)
 
 /**
  * 目标路径必须落在这些目录下（与主进程 isInsideUserWritable 同口径）。
+ *
+ * ★ 安全：Linux 上没有 XDG 用户目录配置时（容器、精简桌面、部分发行版），
+ *   Electron 的 documents / downloads 会**退化成 home 本身**，于是白名单
+ *   从「几个导出目录」塌缩成「整个家目录」，~/.ssh、~/.config 下的文件都
+ *   可能被静默覆盖。这里把退化成 home 的基址剔除，只保留真正的子目录。
+ *   Windows / macOS 上 documents ≠ home，剔除动作对它们是无操作。
  */
 function isInsideWritableDir(p: string): boolean {
+  const home = normalizeForCompare(app.getPath('home'))
   const bases = [
     app.getPath('userData'),
     app.getPath('documents'),
     app.getPath('desktop'),
     app.getPath('downloads'),
     app.getPath('temp')
-  ]
+  ].filter((b) => Boolean(b) && normalizeForCompare(b) !== home)
   return bases.some((b) => isPathInside(b, p))
 }
 
