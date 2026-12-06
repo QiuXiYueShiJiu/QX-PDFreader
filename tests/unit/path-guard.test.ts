@@ -47,7 +47,8 @@ test('isPathInside：空入参一律拒绝', () => {
 })
 
 test('normalizeForCompare：折叠 . 与 ..', () => {
-  assert.equal(normalizeForCompare('/a/b/../c'), '/a/c')
+  /* 断言语义而不是宿主路径语法：Windows 下 '/a/b/../c' 会解析成 'C:\\a\\c' */
+  assert.equal(normalizeForCompare('/a/b/../c'), normalizeForCompare('/a/c'))
 })
 
 test('isExecutableExt：拦执行类后缀（含大写与不带点）', () => {

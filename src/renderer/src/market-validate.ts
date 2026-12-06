@@ -99,7 +99,7 @@ function optionalBits(item: Record<string, unknown>): Partial<MarketItem> {
   }
 
   const preview = typeof item.preview === 'string' ? item.preview.trim() : ''
-  if (/^https?:\/\//i.test(preview)) out.preview = preview
+  if (/^https:\/\//i.test(preview)) out.preview = preview
 
   const minAppVersion = typeof item.minAppVersion === 'string' ? item.minAppVersion.trim().slice(0, 16) : ''
   if (minAppVersion) out.minAppVersion = minAppVersion
@@ -129,7 +129,7 @@ function optionalBits(item: Record<string, unknown>): Partial<MarketItem> {
   if (bgRaw && typeof bgRaw === 'object') {
     const b = bgRaw as Record<string, unknown>
     const url = typeof b.url === 'string' ? b.url.trim() : ''
-    if (/^https?:\/\//i.test(url)) {
+    if (/^https:\/\//i.test(url)) {
       const sha = typeof b.sha256 === 'string' ? b.sha256.trim().toLowerCase() : ''
       const size = clampNumber(b.size, 1, 64 * 1024 * 1024)
       out.background = {

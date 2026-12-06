@@ -353,6 +353,8 @@ export function uninstall(pluginId: string): { ok: boolean; error?: string } {
 }
 
 export function setEnabled(pluginId: string, enabled: boolean): { ok: boolean } {
+  /* 与 uninstall 同一条规则：id 形态不合法就绝不写进 state */
+  if (!PLUGIN_ID_RE.test(pluginId)) return { ok: false }
   const state = readState()
   state.enabled[pluginId] = enabled
   writeState(state)
@@ -583,7 +585,16 @@ export function registerPluginIpc(): void {
   })
 
   ipcMain.handle('plugin:install-path', (_e, archivePath: unknown) => {
-    /* 本地导入的测试通道：界面不用它，验证脚本用它装一个构造好的包 */
+    /*
+     * ★ 安全：这是本地导入的测试通道，界面不用它。
+     *   原先在生产包里也注册 —— 渲染层一旦被控制，就能指定任意本地压缩包，
+     *   解包、启用、loadPlugins() 当场执行插件代码。
+     *   现在只有显式带 --test-hooks 的自动化实例可用；
+     *   tools/verify-plugin-store.mjs 已经带该参数，回归不受影响。
+     */
+    if (!process.argv.includes('--test-hooks')) {
+      return { ok: false, error: '该通道仅在自动化测试中可用' }
+    }
     if (typeof archivePath !== 'string') return { ok: false, error: '路径不合法' }
     return installFromArchive(archivePath)
   })

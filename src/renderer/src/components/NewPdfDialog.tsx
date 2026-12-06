@@ -72,7 +72,13 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
       onCreated?.(result.path, clampPages(pages))
       onClose()
     } catch (error) {
-      setNotice(`新建失败：${String(error)}`)
+      /* 详情只进脱敏后的 crash.log，界面不展示可能带路径的原文 */
+      void window.pdfApp?.app?.reportError?.({
+        kind: 'new-pdf-dialog',
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined
+      })
+      setNotice('新建失败，请稍后重试')
     } finally {
       setBusy(false)
     }

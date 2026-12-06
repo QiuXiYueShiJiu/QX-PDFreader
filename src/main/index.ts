@@ -28,6 +28,7 @@ import { pathToFileURL } from 'node:url'
  */
 import { PDFDocument, rgb as pdfRgb } from '@cantoo/pdf-lib'
 import { isPathInside } from '@shared/path-guard'
+import { isTrustedIpcOrigin } from '@shared/ipc-origin'
 import { diagEnabled, diagLine, diagLogPath, diagMarkerPath, initDiagLog } from './diag-log'
 import { crashLog, crashLogBytes, crashLogPath, initCrashLog } from './crash-log'
 import { cleanOrphanUninstallEntries, listOrphanUninstallEntries } from './orphan-uninstall'
@@ -46,6 +47,7 @@ import { registerPdfAdvancedIpc } from './pdf-advanced'
 import { registerPdfToolsIpc } from './pdf-tools'
 import { registerImageToolsIpc } from './image-tools'
 import { loadPlugins, registerPluginIpc } from './plugins'
+import { installIpcGuard } from './ipc-guard'
 import { setPdfOpenHandler } from './plugin-host-io'
 import {
   decodeImage,
@@ -309,6 +311,8 @@ app.on('web-contents-created', (_e, contents) => {
   contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
 })
 app.whenReady().then(async () => {
+  /* 必须在任何 register*Ipc() 之前安装调用方校验；ipcMain 此时才可用 */
+  installIpcGuard()
   await onReady()
   /* 孤儿卸载项清理放到窗口起来之后：扫注册表约 3 秒，不能挡在首屏前面 */
   setTimeout(() => {
@@ -1339,7 +1343,8 @@ function createMainWindow(): void {
      注入过的 preload 仍然在，远程页面可以直接调 plugin:install-path 等 IPC。
      这里只允许 file:// 自有页面，其余一律拦下；同时拒绝 webview 挂载与一切权限申请。 */
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) {
+    /* 与 IPC 调用方校验共用同一套来源规则；file://host 形式的 UNC 也不放行 */
+    if (!isTrustedIpcOrigin(url)) {
       event.preventDefault()
       crashLog('nav-blocked', url)
     }
@@ -3254,7 +3259,7 @@ ipcMain.handle('app:open-default-apps', async () => {
     await shell.openExternal('ms-settings:defaultapps')
     return { ok: true }
   } catch (error) {
-    return { ok: false, err: String(error) }
+    return { ok: false, error: String(error) }
   }
 })
 }
