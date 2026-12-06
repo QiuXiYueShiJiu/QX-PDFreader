@@ -62,7 +62,13 @@ export function RecentFiles({ items, onOpen, onRemove }: RecentFilesProps): JSX.
       // 新选的文档没有历史位置，页码固定回第 1 页
       onOpen(result.path, 1)
     } catch (error) {
-      if (aliveRef.current) setNotice(`打开失败：${String(error)}`)
+      /* 详情只进脱敏后的 crash.log，界面不展示可能带路径的原文 */
+      void window.pdfApp?.app?.reportError?.({
+        kind: 'recent-open',
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined
+      })
+      if (aliveRef.current) setNotice('打开失败，请稍后重试')
     } finally {
       if (aliveRef.current) setBusy(false)
     }

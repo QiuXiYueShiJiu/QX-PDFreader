@@ -26,6 +26,7 @@
 import { app } from 'electron'
 import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { sanitizeLogDetail } from '@shared/log-sanitize'
 
 const MAX_BYTES = 512 * 1024
 
@@ -70,8 +71,8 @@ export function initCrashLog(): string {
       `启动号   ${bootSeq}`,
       `版本     ${app.getVersion()}  (build ${process.env['QX_BUILD_VERSION'] ?? '?'})`,
       `Electron ${process.versions.electron}  Chromium ${process.versions.chrome}  Node ${process.versions.node}`,
-      `命令行   ${stripAbsolutePaths(process.argv.slice(1).join(' '))}`,
-      `数据目录 ${stripAbsolutePaths(app.getPath('userData'))}`,
+      `命令行   ${sanitizeLogDetail(process.argv.slice(1).join(' '))}`,
+      `数据目录 ${sanitizeLogDetail(app.getPath('userData'))}`,
     ].join('\n')
     append(logPath, header + '\n')
     return logPath
@@ -79,19 +80,6 @@ export function initCrashLog(): string {
     ready = false
     return ''
   }
-}
-
-/**
- * 去掉绝对路径，只留文件名。
- *
- * ★ 隐私要求（A 与用户都提过）：日志里不能出现 `D:\班级资料\张三\试卷.pdf`
- *   这种路径 —— 里面有学生姓名和班级。凡是 `盘符:\…\name.ext` 一律压成 `name.ext`。
- *   堆栈里的 node_modules 路径同样处理，反正定位问题靠文件名 + 行号就够了。
- */
-function stripAbsolutePaths(text: string): string {
-  return text
-    .replace(/[A-Za-z]:\\[^\s'"()<>]*\\([^\s\\'"()<>]+)/g, '$1')
-    .replace(/\/[^\s'"()<>]*\/([^\s/'"()<>]+)/g, '$1')
 }
 
 function append(file: string, text: string): void {
@@ -127,7 +115,8 @@ export function crashLog(kind: string, detail?: unknown): void {
         body = String(detail)
       }
     }
-    append(logPath, `[${time}] ${kind}  ${body}\n`)
+    /* 所有 detail 统一走同一条脱敏规则，调用方不需要（也不应该）自己记得脱敏 */
+    append(logPath, `[${time}] ${sanitizeLogDetail(kind)}  ${sanitizeLogDetail(body)}\n`)
     // 控制台也留一份，开发时能直接看到（打包后没有控制台，只写文件）
     if (process.env['NODE_ENV'] !== 'production') console.error(`[crash] ${kind}`, detail)
   } catch {
