@@ -65,17 +65,22 @@ export function PasswordPrompt({
           boxShadow: '0 18px 46px rgb(0 0 0 / 0.28)'
         }}
       >
-        <h2 style={{ margin: '0 0 6px', fontSize: 17, color: 'rgb(var(--text, 24 26 32))' }}>
+        <h2 style={{ margin: '0 0 6px', fontSize: 17, color: 'rgb(var(--text, 24 32 46))' }}>
           这份 PDF 有密码
         </h2>
-        <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'rgb(var(--text, 24 26 32) / 0.62)' }}>
+        {/* 用语义化的 --muted 而不是主文字 0.62 透明度：后者在米色/护眼绿主题下仅 3.7:1 */}
+        <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'rgb(var(--muted, 100 112 130))' }}>
           输入打开密码后就能正常阅读；密码只用于这一次解密，不会被保存。
         </p>
 
         <input
           ref={inputRef}
           data-tb-id="password-input"
+          id="password-input"
           type="password"
+          aria-label="打开密码"
+          aria-invalid={wrong}
+          aria-describedby="password-error"
           value={value}
           autoComplete="off"
           onChange={(event) => setValue(event.target.value)}
@@ -97,7 +102,12 @@ export function PasswordPrompt({
           }}
         />
 
-        <div style={{ marginTop: 8, minHeight: 16, fontSize: 12, color: 'rgb(229 72 77)' }}>
+        <div
+          id="password-error"
+          role="alert"
+          aria-live="assertive"
+          style={{ marginTop: 8, minHeight: 16, fontSize: 12, color: 'rgb(229 72 77)' }}
+        >
           {wrong ? '密码不对，再试一次' : ''}
         </div>
 
@@ -127,7 +137,7 @@ export function PasswordPrompt({
               fontSize: 12.5,
               borderRadius: 8,
               border: 'none',
-              background: 'rgb(var(--accent, 46 125 109))',
+              background: 'rgb(var(--accent, 47 127 232))',
               color: 'rgb(var(--accent-fg, 255 255 255))',
               cursor: 'pointer'
             }}

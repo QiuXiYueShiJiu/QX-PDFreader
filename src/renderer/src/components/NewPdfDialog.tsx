@@ -40,11 +40,38 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
+
+  /* 关闭后把焦点还给打开对话框的控件，避免键盘用户丢失位置 */
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    return () => previous?.focus?.()
+  }, [])
 
   useEffect(() => {
     inputRef.current?.select()
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {
+        onClose()
+        return
+      }
+      /* 焦点陷阱：aria-modal=true 要求键盘焦点始终留在对话框内 */
+      if (event.key !== 'Tab' || !cardRef.current) return
+      const focusables = Array.from(
+        cardRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      )
+      if (focusables.length === 0) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -71,16 +98,17 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
       }
       onCreated?.(result.path, clampPages(pages))
       onClose()
-    } catch (error) {
-      setNotice(`新建失败：${String(error)}`)
+    } catch {
+      /* 异常原文可能是英文或夹带本机路径，统一给可行动的中文提示 */
+      setNotice('新建失败，请检查磁盘空间后重试；若仍失败请重启应用')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="newpdf" role="dialog" aria-label="新建空白 PDF" data-newpdf="1">
-      <div className="newpdf__card">
+    <div className="newpdf" role="dialog" aria-modal="true" aria-label="新建空白 PDF" data-newpdf="1">
+      <div className="newpdf__card" ref={cardRef}>
         <header className="newpdf__head">
           <div>
             <h2 className="newpdf__title">
@@ -88,13 +116,13 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
             </h2>
             <p className="newpdf__sub">建好后可以直接在上面写批注、贴图、导出；要留档就点「导出 PDF」另存为。</p>
           </div>
-          <button type="button" className="newpdf__ghost" onClick={onClose} title="关闭（Esc）">
+          <button type="button" className="newpdf__ghost" onClick={onClose} title="关闭（Esc）" aria-label="关闭新建 PDF 对话框">
             <X size={16} />
           </button>
         </header>
 
         <div className="newpdf__row">
-          <span className="newpdf__label">页数</span>
+          <label className="newpdf__label" htmlFor="newpdf-pages">页数</label>
           <div className="newpdf__pages">
             <button
               type="button"
@@ -108,8 +136,11 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
             </button>
             <input
               ref={inputRef}
+              id="newpdf-pages"
               className="newpdf__input"
               data-tb-id="newpdf-pages"
+              aria-label="页数，1 至 200 页"
+              aria-describedby="newpdf-pages-hint"
               value={pages}
               inputMode="numeric"
               onChange={(event) => {
@@ -127,7 +158,7 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
             >
               +
             </button>
-            <span className="newpdf__hint">1 ~ {MAX_PAGES} 页</span>
+            <span className="newpdf__hint" id="newpdf-pages-hint">1 ~ {MAX_PAGES} 页</span>
           </div>
         </div>
 
@@ -192,7 +223,7 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
           </div>
         </div>
 
-        {notice && <p className="newpdf__notice">{notice}</p>}
+        {notice && <p className="newpdf__notice" role="alert">{notice}</p>}
 
         <footer className="newpdf__foot">
           <button type="button" className="newpdf__ghost newpdf__ghost--text" onClick={onClose}>

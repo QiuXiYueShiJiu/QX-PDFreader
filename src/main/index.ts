@@ -27,7 +27,9 @@ import { pathToFileURL } from 'node:url'
  *   源码树里 @cantoo/pdf-lib 已经是主力（加密、表单等扩展只有它有），统一到它。
  */
 import { PDFDocument, rgb as pdfRgb } from '@cantoo/pdf-lib'
-import { isPathInside } from '@shared/path-guard'
+import { isPathInside, normalizeForCompare } from '@shared/path-guard'
+import { sanitizeForLog } from '@shared/log-sanitize'
+import { installIpcSenderGuard } from './ipc-guard'
 import { diagEnabled, diagLine, diagLogPath, diagMarkerPath, initDiagLog } from './diag-log'
 import { crashLog, crashLogBytes, crashLogPath, initCrashLog } from './crash-log'
 import { cleanOrphanUninstallEntries, listOrphanUninstallEntries } from './orphan-uninstall'
@@ -61,6 +63,14 @@ import { imageFormatOf } from './image-decode'
 import type { DecodedImage, ImageOpenMeta } from './image-decode'
 import { isThumbFresh, saveThumb, thumbPath } from './thumbs'
 import { ensureShellThumb } from './shell-thumb'
+
+/*
+ * ★ 安全：必须在模块加载期就安装 IPC 调用方校验。
+ *   index.ts 尾部（3200 行附近）还有一批**顶层** ipcMain.handle，
+ *   它们会在 app.whenReady 之前就完成注册；如果等到 whenReady 里再装，
+ *   assoc:* / app:update-* / app:open-url 等通道会漏掉校验。
+ */
+installIpcSenderGuard()
 
 /*
  * 关联的图片格式：打开时先转一页 PDF，之后缩放/批注/OCR 都能用。
@@ -437,6 +447,7 @@ async function onReady(): Promise<void> {
     diagLine(`[main] 主屏缩放 ${screen.getPrimaryDisplay().scaleFactor}`)
   }
 
+  /* 调用方校验已在模块加载期安装（见文件顶部），这里只注册通道 */
   registerPdfProtocol()
   registerIpc()
 
@@ -727,11 +738,16 @@ const allowedDocPaths = new Set<string>()
 
 function allowDocPath(p: string): void {
   if (!p) return
-  allowedDocPaths.add(normalize(resolve(p)).toLowerCase())
+  /*
+   * ★ 统一走 path-guard 的平台相关归一化：Windows 大小写不敏感要小写，
+   *   POSIX 大小写敏感不能小写（否则 '/Home/a' 会被误判为允许的 '/home/a'）。
+   *   原实现无条件 toLowerCase，与 isPathInside 的判定规则不一致。
+   */
+  allowedDocPaths.add(normalizeForCompare(p))
 }
 
 function isPathAllowed(p: string): boolean {
-  const full = normalize(resolve(p)).toLowerCase()
+  const full = normalizeForCompare(p)
   if (allowedDocPaths.has(full)) return true
   const ud = app.getPath('userData')
   /*
@@ -758,9 +774,14 @@ function registerPdfProtocol(): void {
     }
 
     const exists = existsSync(filePath)
-    // 协议层出问题时最难定位，因此把「收到的 URL」与「解析出的路径」都打出来
-    console.log(`[pdf] 协议请求: ${decodeURIComponent(request.url)}`)
-    console.log(`[pdf]   解析路径: ${filePath}  存在=${exists}`)
+    /*
+     * ★ 隐私：原先每次请求都把完整文档路径打进 stdout（一体机常接采集终端），
+     *   且 decodeURIComponent(request.url) 遇到畸形百分号编码会直接抛异常。
+     *   现在只在开发态打印脱敏后的文件名，不输出原始 URL 与绝对路径。
+     */
+    if (!app.isPackaged) {
+      console.log(`[pdf] 协议请求: ${sanitizeForLog(filePath)}  存在=${exists}`)
+    }
 
     if (!exists) return new Response('not found', { status: 404 })
 

@@ -47,6 +47,7 @@
  */
 
 import { app, dialog, ipcMain, net, shell } from 'electron'
+import { isPathInside } from '@shared/path-guard'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -297,8 +298,13 @@ export function installFromArchive(archivePath: string): InstallResult {
     for (const [name, bytes] of Object.entries(files)) {
       if (name.endsWith('/')) continue
       const dst = join(target, name)
-      // 再查一次：join 之后仍必须落在 target 之内
-      if (!resolve(dst).startsWith(resolve(target))) {
+      /*
+       * 再查一次：join 之后仍必须落在 target 之内。
+       * ★ 用 path-guard 的 isPathInside（path.relative 判定），而不是
+       *   startsWith 字符串前缀 —— 后者遇到大小写差异、UNC 与末尾分隔符
+       *   时既可能误放行也可能误拒绝，且与仓库其它三处规则不一致。
+       */
+      if (!isPathInside(target, dst)) {
         return { ok: false, error: `压缩包里有越界路径：${name}` }
       }
       mkdirSync(join(dst, '..'), { recursive: true })
@@ -583,7 +589,18 @@ export function registerPluginIpc(): void {
   })
 
   ipcMain.handle('plugin:install-path', (_e, archivePath: unknown) => {
-    /* 本地导入的测试通道：界面不用它，验证脚本用它装一个构造好的包 */
+    /*
+     * 本地导入的测试通道：界面不用它，验证脚本用它装一个构造好的包。
+     *
+     * ★ 安全：此前只校验 typeof string 就把任意本地路径交给 installFromArchive，
+     *   而后者会解压、写入插件目录、置 enabled=true 并立刻 loadPlugins() 加载
+     *   入口代码 —— 等于「渲染层指定任意本机 zip → 代码执行」。现在与
+     *   market:set-sources（index.ts:2290）一致，只在 --test-hooks 下开放；
+     *   tools/run-verify-suite.mjs 启动实例时已带该参数，自动化不受影响。
+     */
+    if (!process.argv.includes('--test-hooks')) {
+      return { ok: false, error: '仅自动化测试可指定本地插件包路径' }
+    }
     if (typeof archivePath !== 'string') return { ok: false, error: '路径不合法' }
     return installFromArchive(archivePath)
   })

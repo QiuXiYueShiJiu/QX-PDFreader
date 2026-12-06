@@ -15,7 +15,8 @@
   --surface: 255 255 255;
   --surface-strong: 248 249 252;
   --text: 24 32 46;
-  --muted: 110 122 140;
+  /* WCAG AA：原 110 122 140 对白底仅 4.35:1，压深到 100 112 130 得 5.02:1 */
+  --muted: 100 112 130;
   --border: 216 222 232;
   --accent: 47 127 232;
   --accent-fg: 255 255 255;
@@ -155,7 +156,8 @@ html[data-theme='forest'] {
   --text: 42 58 44;
   --muted: 100 119 102;
   --border: 200 214 202;
-  --accent: 56 138 92;
+  /* WCAG AA：原 56 138 92 配白字 4.24:1、配深字 4.28:1 均不达标；压深后白字 5.35:1 */
+  --accent: 48 120 78;
   --reader-bg: 221 234 222;
 
   color-scheme: light;

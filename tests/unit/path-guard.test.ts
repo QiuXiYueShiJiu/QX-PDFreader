@@ -13,6 +13,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import { isPathInside, isExecutableExt, normalizeForCompare } from '../../src/shared/path-guard.ts'
 
 test('isPathInside：同一路径算在内', () => {
@@ -46,8 +47,25 @@ test('isPathInside：空入参一律拒绝', () => {
   assert.equal(isPathInside('/a/b', ''), false)
 })
 
-test('normalizeForCompare：折叠 . 与 ..', () => {
-  assert.equal(normalizeForCompare('/a/b/../c'), '/a/c')
+test('normalizeForCompare：折叠 . 与 ..（跨平台，不再写死 POSIX 字面量）', () => {
+  /*
+   * 原断言写死 '/a/c'，在 Windows 上 path.resolve('/a/b/../c') = 'c:\\a\\c'，
+   * 导致 npm test 恒红 8 pass / 1 fail。改为同平台解析后再比较。
+   */
+  assert.equal(normalizeForCompare('/a/b/../c'), normalizeForCompare(resolve('/a/c')))
+})
+
+test('normalizeForCompare：末尾分隔符与重复分隔符不影响判定', () => {
+  assert.equal(normalizeForCompare('/a/b/'), normalizeForCompare('/a/b'))
+})
+
+test('isPathInside：base 带末尾分隔符也算在内', () => {
+  assert.equal(isPathInside('/a/b/', '/a/b/c.pdf'), true)
+})
+
+test('isPathInside：大小写按平台语义处理', () => {
+  const same = isPathInside('/Home/a', '/home/a/file.pdf')
+  assert.equal(same, process.platform === 'win32')
 })
 
 test('isExecutableExt：拦执行类后缀（含大写与不带点）', () => {
