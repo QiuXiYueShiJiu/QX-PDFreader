@@ -1,6 +1,6 @@
 {
   "name": "qiuxi-pdf-reader",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "秋夕-PDF阅读器 —— 面向教学一体机的双栏批注式 PDF 阅读工具",
   "main": "./out/main/index.js",
   "author": "秋夕课堂",
@@ -145,7 +145,7 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "秋夕-PDF阅读器",
-      "artifactName": "秋夕-PDF阅读器-2.2.0.0-安装程序.${ext}",
+      "artifactName": "秋夕-PDF阅读器-2.2.1.0-安装程序.${ext}",
       "include": "build/installer.nsh"
     },
     "afterPack": "scripts/after-pack.mjs",
@@ -189,6 +189,6 @@
     ],
     "productName": "秋夕-PDF阅读器"
   },
-  "buildVersion": "2.2.0.0",
+  "buildVersion": "2.2.1.0",
   "productName": "秋夕-PDF阅读器"
 }
