@@ -164,7 +164,7 @@ export interface PdfAppApi {
      */
     /** 报到：渲染层已挂好 pdf:open 监听（主进程据此冲洗待打开队列） */
     rendererReady: () => Promise<boolean>
-    openDefaultApps: () => Promise<{ ok: boolean; err?: string }>
+    openDefaultApps: () => Promise<{ ok: boolean; error?: string }>
       assocList: () => Promise<{ exts: string[]; current: string[] }>
       assocApply: (exts: string[]) => Promise<{ ok: boolean; applied: string[]; error?: string }>
       assocAutoStart: (on: boolean) => Promise<{ ok: boolean; on: boolean; error?: string }>

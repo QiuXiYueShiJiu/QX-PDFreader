@@ -383,7 +383,7 @@ const api = {
      * 否则 `webContents.send` 会发给空气（无监听者时消息静默丢失），
      * 表现为「有概率打不开」。详见 src/main/index.ts 的 pendingOpens。
      */
-    openDefaultApps: (): Promise<{ ok: boolean; err?: string }> => invoke('app:open-default-apps'),
+    openDefaultApps: (): Promise<{ ok: boolean; error?: string }> => invoke('app:open-default-apps'),
     /** 文件关联（WPS 那套）：勾了哪些后缀就静默接管哪些 */
     assocList: (): Promise<{ exts: string[]; current: string[] }> => invoke('assoc:list'),
     assocApply: (exts: string[]): Promise<{ ok: boolean; applied: string[]; error?: string }> =>
