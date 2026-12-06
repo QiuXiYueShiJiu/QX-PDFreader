@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { PDFDocument as PDFLib } from 'pdf-lib'
+import { PDFDocument as PDFLib } from '@cantoo/pdf-lib'
 import { openPdfForTools, renderPdfPages } from '../../pdf-tools'
 import type { TaskApi } from './shared'
 

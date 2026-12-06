@@ -31,7 +31,7 @@
 
 /*
  * 每条笔迹是一个 <g>。
- * 笔锋靠逐段变宽实现（见 stroke-engine.tsx），
+ * 笔锋靠逐段变宽实现（见 ink-engine.tsx），
  * 因此这里不需要给 path 设统一宽度以外的样式。
  */
 .stroke-layer g {

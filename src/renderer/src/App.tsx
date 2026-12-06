@@ -657,7 +657,12 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
 
       {dragging ? <div className="drop-hint">松开以打开 PDF</div> : null}
 
-      {toast ? <div className="toast">{toast}</div> : null}
+      {/* role/aria-live：屏读用户听不到「已导出 / 已清屏」这类一次性反馈 */}
+      {toast ? (
+        <div className="toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      ) : null}
 
       {error ? (
         <div className="errorbar" role="alert">

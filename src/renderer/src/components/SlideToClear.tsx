@@ -63,6 +63,32 @@ export function SlideToClear({
     setProgress(Math.min(1, Math.max(0, x / travel)))
   }
 
+  /*
+   * 键盘通道：与「拖到底」等价的四步推进。
+   *
+   * 之所以不做成「按一下回车就清空」，是因为清屏会一次性抹掉本文档全部批注，
+   * 单键触发对键盘用户同样是误触风险。四步推进与拖动一样需要「走到头」，
+   * 且中途可按 Esc 或 ← 退回，语义与指针操作一致。
+   */
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (disabled) return
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      const next = Math.min(1, Math.round((progress + 0.25) * 100) / 100)
+      setProgress(next)
+      if (next >= 1) {
+        onConfirm()
+        /* 确认后回弹，避免轨道停在全满状态 */
+        window.setTimeout(() => setProgress(0), 240)
+      }
+      return
+    }
+    if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setProgress(0)
+    }
+  }
+
   const handleUp = (): void => {
     if (!dragging) return
 
@@ -90,9 +116,10 @@ export function SlideToClear({
       onPointerMove={handleMove}
       onPointerUp={handleUp}
       onPointerCancel={release}
+      onKeyDown={handleKeyDown}
       role="button"
       tabIndex={disabled ? -1 : 0}
-      aria-label={`${label ?? '滑动清屏'}：按住圆钮向右拖到底以清空本页批注`}
+      aria-label={`${label ?? '滑动清屏'}：按住圆钮向右拖到底以清空本页批注；键盘可用 Enter 或 → 分四步推进，Esc 取消`}
       aria-disabled={disabled}
       title="按住圆钮向右拖到底，清空本文档全部批注"
     >

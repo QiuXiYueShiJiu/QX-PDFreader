@@ -31,7 +31,7 @@
  *   未遮盖的页保持原矢量页不受影响。
  */
 
-import { dialog, ipcMain, BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, BrowserWindow } from 'electron'
 import {
   degrees,
   PDFArray,
@@ -48,6 +48,7 @@ import fontkit from '@cantoo/fontkit'
 import { existsSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { writeFile } from 'node:fs/promises'
+import { isExecutableExt, isPathInside, normalizeForCompare } from '@shared/path-guard'
 import { buildDocx } from './docx-writer'
 import { buildXlsx } from './xlsx-writer'
 import type {
@@ -1184,6 +1185,39 @@ async function exportWord(win: BrowserWindow | null, payload: ExportWordPayload)
   return { ok: true, path: target, info: { 页数: pages.length, 大小: buffer.length } }
 }
 
+/**
+ * 目标路径必须落在这些目录下（与主进程 isInsideUserWritable 同口径）。
+ *
+ * ★ 安全：Linux 上没有 XDG 用户目录配置时（容器、精简桌面、部分发行版），
+ *   Electron 的 documents / downloads 会**退化成 home 本身**，于是白名单
+ *   从「几个导出目录」塌缩成「整个家目录」，~/.ssh、~/.config 下的文件都
+ *   可能被静默覆盖。这里把退化成 home 的基址剔除，只保留真正的子目录。
+ *   Windows / macOS 上 documents ≠ home，剔除动作对它们是无操作。
+ */
+function isInsideWritableDir(p: string): boolean {
+  const home = app.getPath('home')
+  const homeKey = normalizeForCompare(home)
+  const raw = [
+    app.getPath('userData'),
+    app.getPath('documents'),
+    app.getPath('desktop'),
+    app.getPath('downloads'),
+    app.getPath('temp')
+  ]
+  const bases = raw.filter((b) => Boolean(b) && normalizeForCompare(b) !== homeKey)
+  /*
+   * 退化后补回可用性：白名单被剔到只剩 userData / temp / Desktop 时，
+   * 用户找不到「存到我的文档」这个最常用落点。补上家目录下最常见的两个
+   * 子目录 —— 目录不存在时由后面的 existsSync 拦下，不会放大攻击面
+   * （它们仍是 home 的子目录，比「整个 home」窄一层）。
+   */
+  for (const sub of ['Documents', 'Downloads']) {
+    const cand = join(home, sub)
+    if (!bases.some((b) => normalizeForCompare(b) === normalizeForCompare(cand))) bases.push(cand)
+  }
+  return bases.some((b) => isPathInside(b, p))
+}
+
 async function saveBinary(win: BrowserWindow | null, payload: SaveBinaryPayload): Promise<ToolResult> {
   let target = payload.targetPath ? resolve(payload.targetPath) : ''
   if (!target) {
@@ -1196,6 +1230,34 @@ async function saveBinary(win: BrowserWindow | null, payload: SaveBinaryPayload)
     if (!picked) return { ok: false, canceled: true }
     target = picked
   }
+
+  /*
+   * ★ 安全：targetPath 来自渲染层。原实现只 resolve 就 writeFile，
+   *   等于把「任意路径、任意后缀写字节」借给渲染层。这里补三道校验。
+   */
+  const declared = String(payload.ext ?? '').replace(/^\.?/, '.').toLowerCase()
+  const actual = extname(target).toLowerCase()
+  if (isExecutableExt(declared) || isExecutableExt(actual)) {
+    return { ok: false, error: `不允许导出可执行文件（${actual || declared}）` }
+  }
+  /*
+   * 后缀用**白名单**而不是黑名单：黑名单永远补不全（.sh/.py/.psm1…），
+   * 而导出只可能产出下面这些文档格式，多出来的就是越权写。
+   */
+  const ALLOWED_SAVE_EXTS = new Set([
+    '.pdf', '.txt', '.md', '.html', '.htm', '.csv', '.json', '.xml',
+    '.docx', '.xlsx', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.zip'
+  ])
+  if (!ALLOWED_SAVE_EXTS.has(actual)) {
+    return { ok: false, error: `不支持的导出格式：${actual || '(无后缀)'}` }
+  }
+  if (!isInsideWritableDir(target)) {
+    return { ok: false, error: '只能保存到文档 / 桌面 / 下载或本程序数据目录' }
+  }
+  if (!existsSync(dirname(target))) {
+    return { ok: false, error: `目录不存在：${dirname(target)}` }
+  }
+
   const bytes = payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data)
   await writeFile(target, bytes)
   return { ok: true, path: target, info: { 大小: bytes.length } }

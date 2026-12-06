@@ -89,7 +89,7 @@ html[data-theme='sepia'] {
   --surface: 250 246 237;
   --surface-strong: 245 239 226;
   --text: 62 52 38;
-  --muted: 132 118 98;
+  --muted: 124 110 92;
   --border: 214 202 180;
   --accent: 176 118 58;
   --reader-bg: 226 216 196;
@@ -153,7 +153,7 @@ html[data-theme='forest'] {
   --surface: 246 250 246;
   --surface-strong: 238 245 238;
   --text: 42 58 44;
-  --muted: 104 124 106;
+  --muted: 100 119 102;
   --border: 200 214 202;
   --accent: 56 138 92;
   --reader-bg: 221 234 222;
@@ -167,7 +167,7 @@ html[data-theme='warm'] {
   --surface: 250 248 243;
   --surface-strong: 243 240 234;
   --text: 58 54 47;
-  --muted: 128 120 108;
+  --muted: 120 112 101;
   --border: 210 204 193;
   --accent: 170 116 58;
   --reader-bg: 228 223 213;
@@ -337,7 +337,7 @@ html[data-theme='plum'] {
   --surface: 250 250 248;
   --surface-strong: 242 243 238;
   --text: 44 48 44;
-  --muted: 116 124 116;
+  --muted: 109 117 109;
   --border: 206 210 204;
   --accent: 150 64 108;
   --reader-bg: 228 231 226;
@@ -351,7 +351,7 @@ html[data-theme='glow'] {
   --surface: 255 254 251;
   --surface-strong: 249 248 244;
   --text: 48 46 42;
-  --muted: 130 126 118;
+  --muted: 120 117 109;
   --border: 226 223 216;
   --accent: 96 112 196;
   --reader-bg: 245 244 240;

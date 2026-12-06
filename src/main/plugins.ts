@@ -627,15 +627,21 @@ export function registerPluginIpc(): void {
       if (bytes.byteLength > 32 * 1024 * 1024) {
         return { ok: false, error: '安装包过大（插件上限 32 MB）' }
       }
+      /*
+       * ★ 安全：原来 sha256 是可选的，缺失时只标 verified=false 照常安装。
+       *   商店清单托管在 GitHub 用户仓库（raw.githubusercontent.com 的路径由
+       *   清单作者控制），缺少校验就等于「谁改得了包谁就能执行代码」。
+       *   远程安装一律要求 64 位十六进制 sha256；本地文件安装仍走 install-path。
+       */
       const expect = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : ''
-      let verified = false
-      if (expect) {
-        const actual = createHash('sha256').update(bytes).digest('hex')
-        if (actual !== expect) {
-          return { ok: false, error: `校验失败：期望 ${expect.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…` }
-        }
-        verified = true
+      if (!/^[0-9a-f]{64}$/.test(expect)) {
+        return { ok: false, error: '缺少或非法的 sha256 校验值，已拒绝从网络安装' }
       }
+      const actual = createHash('sha256').update(bytes).digest('hex')
+      if (actual !== expect) {
+        return { ok: false, error: `校验失败：期望 ${expect.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…` }
+      }
+      const verified = true
       const tmp = join(app.getPath('temp'), `qxplugin-${Date.now()}.qxplugin`)
       writeFileSync(tmp, bytes)
       const result = installFromArchive(tmp)

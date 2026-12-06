@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url'
  *   源码树里 @cantoo/pdf-lib 已经是主力（加密、表单等扩展只有它有），统一到它。
  */
 import { PDFDocument, rgb as pdfRgb } from '@cantoo/pdf-lib'
+import { isPathInside } from '@shared/path-guard'
 import { diagEnabled, diagLine, diagLogPath, diagMarkerPath, initDiagLog } from './diag-log'
 import { crashLog, crashLogBytes, crashLogPath, initCrashLog } from './crash-log'
 import { cleanOrphanUninstallEntries, listOrphanUninstallEntries } from './orphan-uninstall'
@@ -360,6 +361,13 @@ function guardExePath(): string {
 function startGuardian(): void {
   if (guardStarted) return
   if (HIDDEN_MODE) return // 自动化/隐藏实例不挂守护，免得测试时被杀就复活
+  /*
+   * 保护进程是 Windows 可执行文件（QiuXiGuard.exe）。
+   * 在 macOS / Linux 上强行 spawn 只会得到 EACCES，而 spawn 的失败是
+   * **异步 error 事件**、不会被下面的 try/catch 捕获 —— 结果是启动即崩。
+   * 非 Windows 平台直接跳过：那里本来就没有「任务管理器强杀后复活」的场景。
+   */
+  if (process.platform !== 'win32') return
   if (process.argv.includes('--no-guard')) return
   const exe = guardExePath()
   guardCleanFlag = join(app.getPath('userData'), 'guard-clean.flag')
@@ -382,6 +390,17 @@ function startGuardian(): void {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
+    })
+    /*
+     * spawn 失败是**异步** error 事件（EACCES / ENOENT / 被杀软拦截），
+     * 外层 try/catch 抓不到，会升级成 uncaughtException 直接把主进程带走。
+     * 这里必须显式兜住：拿不到守护进程时给出可读提示并退出，
+     * 而不是留一堆没法定位的崩溃堆栈。
+     */
+    child.on('error', (err) => {
+      console.error('[pdf] 守护进程启动失败：', err)
+      dialog.showErrorBox('保护进程启动失败', `${String(err)}\n\n请确认安装包完整、且未被安全软件拦截。`)
+      app.quit()
     })
     child.unref()
     guardStarted = true
@@ -714,9 +733,13 @@ function allowDocPath(p: string): void {
 function isPathAllowed(p: string): boolean {
   const full = normalize(resolve(p)).toLowerCase()
   if (allowedDocPaths.has(full)) return true
-  const ud = normalize(resolve(app.getPath('userData'))).toLowerCase()
+  const ud = app.getPath('userData')
+  /*
+   * 工作副本（pages/）与图片缓存（image-cache/）在 userData 之下，
+   * 判定交给 isPathInside —— 分隔符与「前缀≠包含」两个坑都由它统一处理。
+   */
   for (const sub of ['pages', 'image-cache']) {
-    if (full.startsWith(ud + '\\' + sub + '\\')) return true
+    if (isPathInside(join(ud, sub), p)) return true
   }
   return false
 }
@@ -790,7 +813,22 @@ function decodePathFromUrl(rawUrl: string): string | null {
     return normalize(pathname.slice(1))
   }
 
-  // 情况三：普通绝对路径（非 Windows 盘符场景）
+  /*
+   * 情况三：POSIX 绝对路径被 URL 规范化成了 host。
+   *
+   *   渲染层拼的是 `pdf-file:///` + encodeURIComponent(路径)，对
+   *   `/home/u/a.pdf` 会得到 `pdf-file:///%2Fhome%2Fu%2Fa.pdf`；
+   *   Chromium 把开头的 %2F 还原成 authority 分隔符，于是解析结果是
+   *   host=`home`、pathname=`/u/a.pdf`，第一段路径被当成主机名吞掉，
+   *   归一化后变成 `/u/a.pdf` —— 必然 403。
+   *
+   *   Windows 上因为路径带盘符走的是情况一/二，掩盖了这个缺陷；
+   *   在 POSIX 上表现为「任何 PDF 都打不开」。
+   */
+  const isDrive = /^[a-zA-Z]$/.test(host)
+  if (!isDrive && host) return normalize(`/${host}${pathname}`)
+
+  // 情况四：普通绝对路径（非 Windows 盘符场景）
   return normalize(pathname)
 }
 
@@ -1626,7 +1664,6 @@ const TEST_HOOKS = process.argv.includes('--test-hooks')
 
 /* 允许写入/打开的目录：用户主目录、文档、桌面、下载、userData */
 function isInsideUserWritable(p: string): boolean {
-  const full = normalize(resolve(p)).toLowerCase()
   const bases = [
     app.getPath('userData'),
     app.getPath('documents'),
@@ -1634,10 +1671,7 @@ function isInsideUserWritable(p: string): boolean {
     app.getPath('downloads'),
     app.getPath('home')
   ]
-  return bases.some((b) => {
-    const base = normalize(resolve(b)).toLowerCase()
-    return full === base || full.startsWith(base + '\\')
-  })
+  return bases.some((b) => isPathInside(b, p))
 }
 
 const OPENABLE_EXTS = new Set([
@@ -1938,9 +1972,17 @@ async function createBlankPdf(spec: BlankPdfSpec): Promise<string> {
   const dir = join(app.getPath('userData'), 'untitled')
   mkdirSync(dir, { recursive: true })
   const stamp = new Date()
-  const name = `新建文档-${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}-${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}${String(stamp.getSeconds()).padStart(2, '0')}.pdf`
-  const target = join(dir, name)
-  await writeFile(target, await pdf.save())
+  const base = `新建文档-${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}-${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}${String(stamp.getSeconds()).padStart(2, '0')}`
+  /*
+   * ★ 同秒内连按「新建」会拿到同一个文件名，后一份把前一份直接覆盖 ——
+   *   实际表现是「新建第二份空白文档后，第一份刚写的批注全没了」。
+   *   时间戳只到秒不够，这里再往后加序号，直到拿到一个不存在的名字。
+   */
+  let target = join(dir, `${base}.pdf`)
+  for (let seq = 2; existsSync(target); seq += 1) {
+    target = join(dir, `${base}-${seq}.pdf`)
+  }
+  await writeFile(target, await pdf.save(), { flag: 'wx' })
   return target
 }
 
@@ -2557,8 +2599,32 @@ setPdfOpenHandler(async (filePath: string) => {
 
     /* ---------- 在系统文件管理器中定位 ---------- */
 
-    ipcMain.handle('pdf:reveal', (_e, filePath: string) => {
-      shell.showItemInFolder(resolve(filePath))
+    ipcMain.handle('pdf:reveal', (_e, filePath: unknown) => {
+      /*
+       * 与 open-external 对齐：只允许定位真实存在的普通文件，且落在用户可写目录内。
+       * 原实现把任意字符串直接交给 shell.showItemInFolder，传对象还会让 resolve 抛错、
+       * 变成未结构化的 IPC reject。返回值保持 boolean，preload 的类型契约不变。
+       */
+      if (typeof filePath !== 'string' || !filePath) return false
+      let target: string
+      try {
+        target = resolve(filePath)
+      } catch {
+        return false
+      }
+      if (!existsSync(target)) return false
+      let st: import('node:fs').Stats
+      try {
+        st = statSync(target)
+      } catch {
+        return false
+      }
+      if (!st.isFile()) return false
+      if (!isInsideUserWritable(target)) {
+        crashLog('reveal-path-rejected', target)
+        return false
+      }
+      shell.showItemInFolder(target)
       return true
     })
 
