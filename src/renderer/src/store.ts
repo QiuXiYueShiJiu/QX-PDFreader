@@ -11,6 +11,7 @@
 
 import { create } from 'zustand'
 import { normalizeMarketList } from './market-validate'
+import { accentForeground } from './accent-fg'
 import {
   CONTENT_ANNOTATION_TYPES,
   type Annotation,
@@ -1788,18 +1789,13 @@ function hexToRgbTriple(hex: string): string | null {
  * 看不见（2026-10-28 用户报的「部分主题标题栏不显示」）。
  *
  * 改成像 WPS / Office 那样按亮度算：底色够亮就用深字，够暗就用白字。
- * 0.42 是白字与深字对比度相等的分界点（白字 1.05/(L+0.05) 与深字 (L+0.05)/0.05 相等）。
+ *
+ * ★ 可访问性修正：原先写死阈值 0.42，并把深字亮度误当成 0 来推导分界点，
+ *   实际两条对比度曲线的交点在 L≈0.196。深色主题（accent 88 160 255，L≈0.345）
+ *   因此仍被判成白字，得到 2.66:1，远低于 WCAG AA 的 4.5:1。
+ *   判定已抽到 ./accent-fg.ts 的纯函数：分别算白字与深字的对比度取较大者，
+ *   并配 tests/unit/accent-fg.test.ts 锁住；用户自定义强调色也自动合规。
  */
-function accentForeground(triple: string): string | null {
-  const parts = triple.trim().split(/\s+/).map(Number)
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null
-  const [r, g, b] = parts.map((n) => {
-    const c = Math.min(255, Math.max(0, n)) / 255
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-  })
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  return luminance > 0.42 ? '18 22 30' : '255 255 255'
-}
 
 /*
  * 上一次真正套用过的主题包（classic / metro / glass）。

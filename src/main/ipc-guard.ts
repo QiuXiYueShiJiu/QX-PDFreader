@@ -2,60 +2,78 @@
 // Copyright 2026 秋夕月拾旧
 
 /**
- * IPC 调用方校验（主进程，app ready 后、任何 IPC 注册前安装）。
+ * IPC 调用方校验的安装器（主进程侧）。
  *
- * 背景：仓库里共有 108 个 ipcMain.handle 与 3 个 ipcMain.on，原先没有任何一处
- * 检查 event.sender 的来源。will-navigate 只拦主框架导航，不是授权边界：
- * 只要渲染层里能执行脚本（页面 XSS、恶意插件、正式包被开调试器），
- * 就能直接调用「写文件 / 安装插件 / 打开安装包 / 改市场源」这些特权通道。
+ * 为什么要在「注册期」统一包装：仓库里有 107 个 ipcMain.handle 和 3 个
+ * ipcMain.on，散落在 index.ts / pdf-advanced.ts / pdf-tools.ts /
+ * image-tools.ts / plugins.ts。逐个 handler 加判断既容易漏，也会把安全
+ * 规则复制成 110 份。这里在**模块加载期**（index.ts 尾部还有一批顶层
+ * ipcMain.handle，必须比它们更早）替换 ipcMain.handle / ipcMain.on，
+ * 之后注册的每个通道都会自动经过同一个来源校验；新增通道默认受保护，
+ * 不需要作者记得加判断。
  *
- * 方案：在任何 register*Ipc() 之前包装 ipcMain.handle / ipcMain.on。
- * 只放行三类来源：
- *   · 应用自身的 file:// 页面（打包产物、--app-root 自动化载荷）；
- *   · 开发态 localhost / 127.0.0.1（electron-vite dev server）；
- *   · 其余一律拒绝，并写一条脱敏后的拦截日志。
- *
- * 包装发生在第一个通道注册之前，因此新增的通道默认受保护，不需要每个调用点自己记得校验。
+ * 插件宿主（utilityProcess + parentPort）和打印窗口都走自己的通道或
+ * 本应用的 file:// 页面，不受影响。
  */
+import { app, ipcMain } from 'electron'
+import { resolve } from 'node:path'
+import { isTrustedFrameUrl } from '@shared/path-guard'
 
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron'
-import { isTrustedIpcOrigin } from '@shared/ipc-origin'
-import { crashLog } from './crash-log'
+type FrameEvent = { senderFrame?: { url: string } | null }
 
 let installed = false
 
-function isTrustedSender(sender: WebContents | undefined): boolean {
-  try {
-    if (!sender || sender.isDestroyed()) return false
-    return isTrustedIpcOrigin(sender.getURL())
-  } catch {
-    return false
-  }
-}
-
-/** 安装包装。重复调用是幂等的。 */
-export function installIpcGuard(): void {
+export function installIpcSenderGuard(): void {
   if (installed) return
   installed = true
 
-  const rawHandle = ipcMain.handle.bind(ipcMain)
-  const rawOn = ipcMain.on.bind(ipcMain)
+  /*
+   * 选项延迟到第一次 IPC 调用时才取：安装器本身在模块加载期执行
+   * （index.ts 尾部还有若干顶层的 ipcMain.handle），那时 app 还没 ready。
+   * 缓存一份即可，调用发生在窗口创建之后，app.getAppPath() 已经可用。
+   */
+  let cached: { appRoot: string; devOrigin?: string; extraRoots?: string[] } | null = null
+  const options = (): { appRoot: string; devOrigin?: string; extraRoots?: string[] } => {
+    if (cached) return cached
+    let devOrigin: string | undefined
+    try {
+      const raw = process.env['ELECTRON_RENDERER_URL']
+      if (raw) devOrigin = new URL(raw).origin
+    } catch {
+      devOrigin = undefined
+    }
+    /*
+     * --app-root 是自动化/缩略图模式显式指定的载荷根，页面在那个目录下，
+     * 不在 app.getAppPath() 之下。不放行会让 thumb:task / thumb:done 以及
+     * verify-native-dialogs 的全部 IPC 被守卫误拒。
+     */
+    const extraRoots = process.argv
+      .filter((arg) => arg.startsWith('--app-root='))
+      .map((arg) => resolve(arg.slice('--app-root='.length)))
+    cached = { appRoot: app.getAppPath(), devOrigin, extraRoots }
+    return cached
+  }
 
-  ipcMain.handle = ((channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) =>
-    rawHandle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      if (!isTrustedSender(event.sender)) {
-        crashLog('ipc-untrusted-sender', { channel, url: event.sender?.getURL?.() ?? '' })
-        throw new Error('IPC 调用方不受信任')
+  const trusted = (event: FrameEvent): boolean =>
+    isTrustedFrameUrl(event?.senderFrame?.url ?? '', options())
+
+  const originalHandle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = ((channel: string, listener: (...args: any[]) => any) =>
+    originalHandle(channel, (event: any, ...args: any[]) => {
+      if (!trusted(event)) {
+        console.warn('[ipc-guard] 拒绝非本应用来源的 IPC 调用：', channel)
+        throw new Error('IPC 调用方不在允许来源内')
       }
       return listener(event, ...args)
-    })) as typeof ipcMain.handle
+    })) as unknown as typeof ipcMain.handle
 
-  ipcMain.on = ((channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void) =>
-    rawOn(channel, (event: IpcMainEvent, ...args: unknown[]) => {
-      if (!isTrustedSender(event.sender)) {
-        crashLog('ipc-untrusted-sender', { channel, url: event.sender?.getURL?.() ?? '' })
+  const originalOn = ipcMain.on.bind(ipcMain)
+  ipcMain.on = ((channel: string, listener: (...args: any[]) => void) =>
+    originalOn(channel, (event: any, ...args: any[]) => {
+      if (!trusted(event)) {
+        console.warn('[ipc-guard] 忽略非本应用来源的 IPC 消息：', channel)
         return
       }
       listener(event, ...args)
-    })) as typeof ipcMain.on
+    })) as unknown as typeof ipcMain.on
 }

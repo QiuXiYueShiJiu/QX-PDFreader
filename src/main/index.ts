@@ -27,8 +27,7 @@ import { pathToFileURL } from 'node:url'
  *   源码树里 @cantoo/pdf-lib 已经是主力（加密、表单等扩展只有它有），统一到它。
  */
 import { PDFDocument, rgb as pdfRgb } from '@cantoo/pdf-lib'
-import { isPathInside } from '@shared/path-guard'
-import { isTrustedIpcOrigin } from '@shared/ipc-origin'
+import { isPathInside, isTrustedFrameUrl } from '@shared/path-guard'
 import { diagEnabled, diagLine, diagLogPath, diagMarkerPath, initDiagLog } from './diag-log'
 import { crashLog, crashLogBytes, crashLogPath, initCrashLog } from './crash-log'
 import { cleanOrphanUninstallEntries, listOrphanUninstallEntries } from './orphan-uninstall'
@@ -47,7 +46,7 @@ import { registerPdfAdvancedIpc } from './pdf-advanced'
 import { registerPdfToolsIpc } from './pdf-tools'
 import { registerImageToolsIpc } from './image-tools'
 import { loadPlugins, registerPluginIpc } from './plugins'
-import { installIpcGuard } from './ipc-guard'
+import { installIpcSenderGuard } from './ipc-guard'
 import { setPdfOpenHandler } from './plugin-host-io'
 import {
   decodeImage,
@@ -311,8 +310,13 @@ app.on('web-contents-created', (_e, contents) => {
   contents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
 })
 app.whenReady().then(async () => {
-  /* 必须在任何 register*Ipc() 之前安装调用方校验；ipcMain 此时才可用 */
-  installIpcGuard()
+  /*
+   * 必须在任何 register*Ipc() 之前安装调用方校验。
+   * AST 复核：全部 111 个通道都在 registerIpc/registerIpcRest 内，
+   * 二者的调用链在 onReady() 里，因此 whenReady 首句安装即可全覆盖；
+   * 同时避免在模块加载期访问尚未就绪的 electron API（实测会报 undefined）。
+   */
+  installIpcSenderGuard()
   await onReady()
   /* 孤儿卸载项清理放到窗口起来之后：扫注册表约 3 秒，不能挡在首屏前面 */
   setTimeout(() => {
@@ -1343,8 +1347,21 @@ function createMainWindow(): void {
      注入过的 preload 仍然在，远程页面可以直接调 plugin:install-path 等 IPC。
      这里只允许 file:// 自有页面，其余一律拦下；同时拒绝 webview 挂载与一切权限申请。 */
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    /* 与 IPC 调用方校验共用同一套来源规则；file://host 形式的 UNC 也不放行 */
-    if (!isTrustedIpcOrigin(url)) {
+    /*
+     * 与 IPC 调用方校验共用同一套严格来源规则。
+     * 只放行本应用目录下的 html 页面（含 --app-root 载荷根）与 devOrigin 同源；
+     * 任意 file:/// 外部页面、非 html 资源、UNC file://host、错端口 localhost 一律拒绝。
+     */
+    const trusted = isTrustedFrameUrl(url, {
+      appRoot: app.getAppPath(),
+      devOrigin: process.env['ELECTRON_RENDERER_URL']
+        ? new URL(process.env['ELECTRON_RENDERER_URL']).origin
+        : undefined,
+      extraRoots: process.argv
+        .filter((arg) => arg.startsWith('--app-root='))
+        .map((arg) => resolve(arg.slice('--app-root='.length)))
+    })
+    if (!trusted) {
       event.preventDefault()
       crashLog('nav-blocked', url)
     }

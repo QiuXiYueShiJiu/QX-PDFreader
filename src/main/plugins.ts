@@ -47,6 +47,7 @@
  */
 
 import { app, dialog, ipcMain, net, shell } from 'electron'
+import { isPathInside } from '@shared/path-guard'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -297,8 +298,13 @@ export function installFromArchive(archivePath: string): InstallResult {
     for (const [name, bytes] of Object.entries(files)) {
       if (name.endsWith('/')) continue
       const dst = join(target, name)
-      // 再查一次：join 之后仍必须落在 target 之内
-      if (!resolve(dst).startsWith(resolve(target))) {
+      /*
+       * 再查一次：join 之后仍必须落在 target 之内。
+       * ★ 用 path-guard 的 isPathInside（path.relative 判定），而不是
+       *   startsWith 字符串前缀 —— 后者遇到大小写差异、UNC 与末尾分隔符
+       *   时既可能误放行也可能误拒绝，且与仓库其它三处规则不一致。
+       */
+      if (!isPathInside(target, dst)) {
         return { ok: false, error: `压缩包里有越界路径：${name}` }
       }
       mkdirSync(join(dst, '..'), { recursive: true })

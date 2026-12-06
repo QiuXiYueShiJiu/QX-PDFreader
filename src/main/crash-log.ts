@@ -118,7 +118,7 @@ export function crashLog(kind: string, detail?: unknown): void {
     /* 所有 detail 统一走同一条脱敏规则，调用方不需要（也不应该）自己记得脱敏 */
     append(logPath, `[${time}] ${sanitizeLogDetail(kind)}  ${sanitizeLogDetail(body)}\n`)
     // 控制台也留一份，开发时能直接看到（打包后没有控制台，只写文件）
-    if (process.env['NODE_ENV'] !== 'production') console.error(`[crash] ${kind}`, detail)
+    if (process.env['NODE_ENV'] !== 'production') console.error(`[crash] ${kind}`, sanitizeLogDetail(body))
   } catch {
     /* 同上 */
   }

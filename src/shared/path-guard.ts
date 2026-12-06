@@ -15,6 +15,7 @@
  */
 
 import { isAbsolute, normalize, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
  * 比较用的归一化：绝对化 + 折叠 `.`/`..`。
@@ -61,4 +62,68 @@ export function isExecutableExt(ext: string): boolean {
   if (!ext) return false
   const normalized = (ext.startsWith('.') ? ext : `.${ext}`).toLowerCase()
   return EXECUTABLE_EXTS.has(normalized)
+}
+
+/* ============================================================
+ * IPC 调用方来源判定（与上面的路径包含判定同属「路径边界」，放同一个纯函数文件）
+ * ============================================================ */
+
+export interface IpcTrustOptions {
+  /** app.getAppPath()，打包后指向 resources/app.asar */
+  appRoot: string
+  /**
+   * 额外的合法载荷根：`--app-root=<dir>`（自动化 / 缩略图模式会把渲染层
+   * 指到另一个已构建目录）。它由启动命令行显式给出，不是渲染层可篡改的值。
+   */
+  extraRoots?: string[]
+  /** 开发态渲染服务器 origin，例如 http://localhost:5173；未设置则禁止 http(s) */
+  devOrigin?: string
+}
+
+/**
+ * 判断 IPC 事件的来源 frame URL 是否属于本应用。
+ *
+ * 规则：
+ *   · 生产态只认本应用目录下的 .html 页面（file://，含 asar 内路径）
+ *   · 开发态额外放行 ELECTRON_RENDERER_URL 的 localhost 来源
+ *   · 其它一律拒绝：data:、about:blank、任意外部 http(s)、畸形 URL
+ *
+ * 放在本文件而不单开模块：node 的 --experimental-strip-types 直接跑测试时
+ * 不解析无扩展名的相对导入，单开模块会迫使改 tsconfig 或复制一份路径判定。
+ */
+export function isTrustedFrameUrl(rawUrl: string, opts: IpcTrustOptions): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  let url: URL
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    return false
+  }
+
+  if (url.protocol === 'file:') {
+    let filePath: string
+    try {
+      filePath = fileURLToPath(url)
+    } catch {
+      return false
+    }
+    if (!/\.html?$/i.test(filePath)) return false
+    return [opts.appRoot, ...(opts.extraRoots ?? [])].some(
+      (root) => root && isPathInside(root, filePath)
+    )
+  }
+
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    if (!opts.devOrigin) return false
+    let dev: URL
+    try {
+      dev = new URL(opts.devOrigin)
+    } catch {
+      return false
+    }
+    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
+    return local && url.origin === dev.origin
+  }
+
+  return false
 }
