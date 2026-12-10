@@ -24,6 +24,7 @@ import { PACK_IDS } from '../../../shared/settings'
 /** 关联候选项：与设置页保持一致，改这里记得同步 SettingsPanel 的 ASSOC_EXTS */
 const ASSOC_EXTS = [
   '.pdf',
+  '.docx',
   '.png',
   '.jpg',
   '.jpeg',

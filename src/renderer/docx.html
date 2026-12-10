@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' pdf-file: blob: data:"
+    />
+    <title>Word 渲染</title>
+    <style>
+      /*
+       * 隐藏窗口专用：把 Word 文档渲染成一叠「纸页」，再交给 printToPDF。
+       *
+       * 这里只放最基础的复位样式，具体分页与 @page 尺寸由 docx-render.ts
+       * 在量到真实页面尺寸之后动态注入（不同文档的纸张大小不一样）。
+       */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+      }
+
+      #doc {
+        display: block;
+      }
+
+      /* docx-preview 默认给每页加阴影和间距，打印时会变成黑边，先清掉 */
+      .docx-wrapper {
+        padding: 0 !important;
+        background: #ffffff !important;
+      }
+
+      .docx-wrapper > section.docx {
+        margin: 0 auto !important;
+        box-shadow: none !important;
+      }
+
+      #status {
+        padding: 24px;
+        font: 14px 'Microsoft YaHei', sans-serif;
+        color: #666;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status"></div>
+    <div id="doc"></div>
+    <script type="module" src="/src/docx-render.ts"></script>
+  </body>
+</html>

@@ -319,7 +319,7 @@ export function RibbonTabs({
     if (!filePath) return
     setBusy(true)
     try {
-      const base = (fileName || '文档').replace(/\.pdf$/i, '')
+      const base = (fileName || '文档').replace(/\.(pdf|docx|docm|dotx)$/i, '')
       const r = await window.pdfApp.doc.exportPdf({
         sourcePath: filePath,
         defaultName: `${base}-副本.pdf`,

@@ -114,6 +114,28 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
     }
   }, [])
 
+  /*
+   * Word 文档转换进度。
+   *
+   * .docx 不是直接读的：主进程先把它排版成 PDF 再送过来（这样批注、选中改字、
+   * OCR、导出全都和 PDF 一样）。几十页的文档要一两秒，界面得给个回声，
+   * 否则双击之后静悄悄的，用户会以为没打开成功又点一次。
+   */
+  useEffect(() => {
+    const off = window.pdfApp.onDocxProgress((payload) => {
+      if (payload.stage === 'render') {
+        useViewer.getState().showToast('正在排版 Word 文档…', 6000)
+        return
+      }
+      if (payload.stage === 'print') {
+        useViewer.getState().showToast('正在生成可批注的页面…', 6000)
+      }
+    })
+    return () => {
+      off()
+    }
+  }, [])
+
   useEffect(() => {
     const off = window.pdfApp.onOpen((payload) => {
       void useViewer.getState().openFile(payload.path, payload.page, payload.name)
@@ -707,7 +729,7 @@ function EmptyState({
       <div className="empty__card">
       <h2 className="empty__title">秋夕-PDF阅读器</h2>
       <p className="empty__text">
-        把 PDF 拖到这里，或
+        把 PDF 或 Word 文档拖到这里，或
         <button className="text-btn" onClick={onPick}>
           选择文件
         </button>
@@ -718,7 +740,7 @@ function EmptyState({
       </div>
 
       <p className="empty__hint">
-        提示：也可以在文件管理器里双击 PDF 直接用它打开（安装时已关联 .pdf）
+        提示：也可以在文件管理器里双击 PDF / Word 文档直接用它打开（安装时已关联 .pdf 与 .docx）
       </p>
       </div>
     </div>
