@@ -66,7 +66,12 @@ export default defineConfig({
         input: {
           index: resolve('src/renderer/index.html'),
           /* 打印专用入口：隐藏窗口加载它，把 PDF 画成可打印的纯净页面 */
-          print: resolve('src/renderer/print.html')
+          print: resolve('src/renderer/print.html'),
+          /*
+           * Word 渲染入口：隐藏窗口加载它，把 .docx 排成一叠纸页后
+           * 由主进程 printToPDF 转成真正的 PDF，再走 PDF 那条完整管线。
+           */
+          docx: resolve('src/renderer/docx.html')
         }
       }
     }

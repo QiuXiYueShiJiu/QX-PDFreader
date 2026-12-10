@@ -62,6 +62,7 @@ import { imageFormatOf } from './image-decode'
 import type { DecodedImage, ImageOpenMeta } from './image-decode'
 import { isThumbFresh, saveThumb, thumbPath } from './thumbs'
 import { ensureShellThumb } from './shell-thumb'
+import { DOCX_DIALOG_EXTS, DOCX_EXTS, docxToPdfFile, getDocxMeta } from './docx-convert'
 
 /*
  * 关联的图片格式：打开时先转一页 PDF，之后缩放/批注/OCR 都能用。
@@ -1462,7 +1463,7 @@ function extractFileArg(argv: string[]): string | null {
   for (const arg of argv.slice(1)) {
     if (arg.startsWith('-')) continue
     const ext = extname(arg).toLowerCase()
-    if (ext !== '.pdf' && !IMAGE_EXTS.includes(ext)) continue
+    if (ext !== '.pdf' && !IMAGE_EXTS.includes(ext) && !DOCX_EXTS.includes(ext)) continue
     const abs = resolve(arg)
     if (existsSync(abs)) return abs
   }
@@ -2120,8 +2121,25 @@ async function openFileInWindow(filePath: string): Promise<OpenResult> {
 
   const ext = extname(abs).toLowerCase()
   const isImage = IMAGE_EXTS.includes(ext)
-  if (ext !== '.pdf' && !isImage) {
-    return { ok: false, error: `仅支持 PDF 与常见图片格式（${IMAGE_DIALOG_EXTS.join(' / ')}）` }
+  const isDocx = DOCX_EXTS.includes(ext)
+
+  /*
+   * 老式 .doc（Word 97-2003 的 OLE 复合文档）单独给话术。
+   * 它不是 zip 包，任何纯 JS 解析器都读不出来 —— 笼统地说「格式不支持」
+   * 用户只会反复重试，不如直接告诉他该怎么办。
+   */
+  if (ext === '.doc') {
+    return {
+      ok: false,
+      error: '老式 .doc 格式不支持，请先用 Word 或 WPS 打开，另存为 .docx 后再打开'
+    }
+  }
+
+  if (ext !== '.pdf' && !isImage && !isDocx) {
+    return {
+      ok: false,
+      error: `仅支持 PDF、Word 文档与常见图片格式（pdf / ${DOCX_DIALOG_EXTS.join(' / ')} / ${IMAGE_DIALOG_EXTS.join(' / ')}）`
+    }
   }
 
   if (size === 0) {
@@ -2132,6 +2150,14 @@ async function openFileInWindow(filePath: string): Promise<OpenResult> {
   let target = abs
   /* 页面结构编辑打开的哈希工作副本，标题要用原文件名（见 workCopyTitle） */
   let title: string | undefined = workCopyTitle(abs)
+  /*
+   * 从「最近文件」点开一份 Word 文档时，路径其实是 docx-cache 里的临时 PDF。
+   * 旁车里有原文件名，用它把标题还原成 `报告.docx` 的样子。
+   */
+  if (!title) {
+    const docxMeta = getDocxMeta(abs)
+    if (docxMeta) title = docxMeta.originalName
+  }
   let initialPage: number | undefined
   if (isImage) {
     try {
@@ -2146,6 +2172,28 @@ async function openFileInWindow(filePath: string): Promise<OpenResult> {
       title = basename(abs)
     } catch (error) {
       return { ok: false, error: `这张图片打不开：${String(error)}` }
+    }
+  }
+
+  /*
+   * Word 文档同样先变成 PDF 再打开 —— 和图片一条路子。
+   *
+   * 转换出来的是带真实文字层的 PDF（printToPDF 而非截图），
+   * 所以选中改字、复制、搜索、OCR、导出、页面结构编辑全都照常可用。
+   * 标题用原文件名，标签页上不会冒出 `报告-3f9a1c0d.pdf` 这种东西。
+   */
+  if (isDocx) {
+    try {
+      target = await docxToPdfFile(abs, allowDocPath, (stage) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        mainWindow.webContents.send('pdf:docx-progress', { path: abs, stage })
+      })
+      title = basename(abs)
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : `这份 Word 文档打不开：${String(error)}`
+      }
     }
   }
 
@@ -2775,10 +2823,11 @@ function registerIpc(): void {
   /** 弹系统文件选择框 */
   ipcMain.handle('pdf:pick', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined!, {
-      title: '打开 PDF',
+      title: '打开 PDF / Word',
       filters: [
-        { name: 'PDF 与图片', extensions: ['pdf', ...IMAGE_DIALOG_EXTS] },
+        { name: '全部支持的文档', extensions: ['pdf', ...DOCX_DIALOG_EXTS, ...IMAGE_DIALOG_EXTS] },
         { name: 'PDF 文档', extensions: ['pdf'] },
+        { name: 'Word 文档', extensions: [...DOCX_DIALOG_EXTS] },
         { name: '图片', extensions: [...IMAGE_DIALOG_EXTS] }
       ],
       properties: ['openFile']
@@ -2908,9 +2957,13 @@ function registerIpc(): void {
      * 图片是「原图 → 临时 PDF」打开的，渲染层手里只有临时 PDF 的路径，
      * 于是最近列表会记成 IMG_2026-ab12cd34.pdf。这里查一下图片元数据，
      * 有就用原文件名覆盖——最近文件列表也就显示 IMG_2026.jpg 了。
+     * Word 文档同理：临时 PDF 换回 `报告.docx`。
      */
-    const meta = getImageMeta(entry.path)
-    return pushRecent(meta ? { ...entry, name: meta.originalName } : entry)
+    const imageMeta = getImageMeta(entry.path)
+    if (imageMeta) return pushRecent({ ...entry, name: imageMeta.originalName })
+    const docxMeta = getDocxMeta(entry.path)
+    if (docxMeta) return pushRecent({ ...entry, name: docxMeta.originalName })
+    return pushRecent(entry)
   })
 
   /* ---------- 阅读位置 ---------- */

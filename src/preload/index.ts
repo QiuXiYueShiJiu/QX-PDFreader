@@ -500,6 +500,24 @@ const api = {
     return () => ipcRenderer.removeListener('pdf:open', listener)
   },
 
+  /**
+   * Word 文档转换进度。
+   *
+   * .docx 不是直接打开的：主进程先把它排版成 PDF 再交给阅读器。
+   * 一份几十页的文档要一两秒，界面得让用户知道「在忙」，
+   * 否则双击之后什么都不发生，会以为没打开成功。
+   */
+  onDocxProgress: (
+    handler: (payload: { path: string; stage: 'render' | 'print' | 'done' }) => void
+  ): (() => void) => {
+    const listener = (
+      _e: unknown,
+      payload: { path: string; stage: 'render' | 'print' | 'done' }
+    ): void => handler(payload)
+    ipcRenderer.on('pdf:docx-progress', listener)
+    return () => ipcRenderer.removeListener('pdf:docx-progress', listener)
+  },
+
   /* ---------- 版本更新 ---------- */
   /**
    * 更新检查的所有网络请求都在主进程做（渲染层 CSP 不放外网），

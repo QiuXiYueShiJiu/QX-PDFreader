@@ -2,7 +2,7 @@
 // Copyright 2026 秋夕月拾旧
 
 /**
- * 拖放打开 PDF。
+ * 拖放打开文档。
  *
  * 为什么单独抽一个 hook：
  *   dragover 必须持续 preventDefault，否则浏览器不会触发 drop；
@@ -12,13 +12,32 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-/** 从 DataTransfer 里取出第一个 PDF 路径 */
-function extractPdfPath(dt: DataTransfer | null): string | null {
+/** 拖进来就直接打开的后缀：PDF、Word 文档，以及常见图片 */
+const DROP_EXTS = [
+  '.pdf',
+  '.docx',
+  '.docm',
+  '.dotx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.bmp',
+  '.gif',
+  '.ico',
+  '.tif',
+  '.tiff'
+]
+
+/** 从 DataTransfer 里取出第一个可打开的路径 */
+function extractDocPath(dt: DataTransfer | null): string | null {
   if (!dt) return null
   for (const file of Array.from(dt.files)) {
     // Electron 里 File 对象带有 path 属性（标准浏览器没有）
     const path = (file as File & { path?: string }).path
-    if (path && path.toLowerCase().endsWith('.pdf')) return path
+    if (!path) continue
+    const lower = path.toLowerCase()
+    if (DROP_EXTS.some((ext) => lower.endsWith(ext))) return path
   }
   return null
 }
@@ -53,7 +72,7 @@ export function useDropZone(onFile: (path: string) => void): { dragging: boolean
       e.preventDefault()
       depth.current = 0
       setDragging(false)
-      const path = extractPdfPath(e.dataTransfer)
+      const path = extractDocPath(e.dataTransfer)
       if (path) callback.current(path)
     }
 

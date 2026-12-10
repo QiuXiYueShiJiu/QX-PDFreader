@@ -29,6 +29,7 @@ const RUN_VALUE = 'QiuXiPDFReader'
 /** 支持的关联后缀（和主进程的 IMAGE_EXTS 保持一致） */
 export const ASSOC_EXTS = [
   '.pdf',
+  '.docx',
   '.png',
   '.jpg',
   '.jpeg',

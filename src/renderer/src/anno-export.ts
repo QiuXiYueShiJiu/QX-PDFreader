@@ -244,7 +244,7 @@ function groupByPage(annotations: Annotation[]): Map<number, Annotation[]> {
 /** 默认文件名：`原名-已批注.pdf`（主进程的"另存为"用得到） */
 function defaultExportName(filePath: string, fileName?: string): string {
   const raw = fileName && fileName !== '' ? fileName : filePath.split(/[\\/]/).pop() ?? '文档'
-  const base = raw.replace(/\.pdf$/i, '')
+  const base = raw.replace(/\.(pdf|docx|docm|dotx)$/i, '')
   return `${base}-已批注.pdf`
 }
 

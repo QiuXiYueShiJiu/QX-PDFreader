@@ -176,7 +176,19 @@ interface SettingsPanelProps {
 }
 
 /** 导出形式与同目录的 Sidebar / Toolbar / RightPanel 保持一致，统一用具名导出 */
-const ASSOC_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.ico', '.tif', '.tiff'] as const
+const ASSOC_EXTS = [
+  '.pdf',
+  '.docx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.bmp',
+  '.gif',
+  '.ico',
+  '.tif',
+  '.tiff'
+] as const
 
 export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProps): JSX.Element {
   /** 打开时把焦点移进来，关闭时还给原来的元素 —— 键盘和读屏用户才不会迷路 */

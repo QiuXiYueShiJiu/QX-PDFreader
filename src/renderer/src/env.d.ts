@@ -304,6 +304,10 @@ export interface PdfAppApi {
     ) => () => void
   }
   onOpen: (handler: (payload: OpenPayload) => void) => () => void
+  /** Word 文档转换进度（.docx 先排版成 PDF 再打开，需要告知用户） */
+  onDocxProgress: (
+    handler: (payload: { path: string; stage: 'render' | 'print' | 'done' }) => void
+  ) => () => void
   onPluginToast: (
     handler: (payload: { pluginId: string; message: string; kind?: string }) => void
   ) => () => void
