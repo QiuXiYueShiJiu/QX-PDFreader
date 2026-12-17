@@ -97,6 +97,7 @@ import { RedactSection } from './advanced/RedactSection'
  * 类型与常量
  * ============================================================ */
 
+/** 工具箱内的分区标识（与左侧导航一一对应） */
 type SectionId =
   | 'home'
   | 'merge'
@@ -188,10 +189,18 @@ interface ToolsPanelProps {
   onClose: () => void
 }
 
+/**
+ * 工具箱根组件。
+ * 持有当前分区、全局忙碌文案、进度与反馈；通过 TaskApi 下发给各工具分区，
+ * 这样切换分区或切换工具时仍能统一展示运行状态。
+ */
 export function ToolsPanel({ onClose }: ToolsPanelProps): JSX.Element {
+  // 当前显示的分区，默认是首页卡片网格
   const [section, setSection] = useState<SectionId>('home')
+  // 忙碌文案（null=空闲）；进度（null=隐藏）
   const [busyText, setBusyText] = useState<string | null>(null)
   const [progress, setProgress] = useState<number | null>(null)
+  // 最近一次操作的结果提示（成功/错误/信息）
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
 
@@ -200,9 +209,10 @@ export function ToolsPanel({ onClose }: ToolsPanelProps): JSX.Element {
   const showToast = useViewer((s) => s.showToast)
 
   const busy = busyText !== null
-  /** 供「按 Esc 关闭」判断：任务进行中不允许关闭（关闭按钮也是禁用态） */
+  // 供「按 Esc 关闭」判断：任务进行中不允许关闭（关闭按钮也是禁用态）
   const busyRef = useRef(false)
   busyRef.current = busy
+  // 传给各分区的统一任务接口：结束忙碌时顺带清掉进度条
   const task: TaskApi = {
     busy,
     setBusy: (text) => {
@@ -236,6 +246,7 @@ export function ToolsPanel({ onClose }: ToolsPanelProps): JSX.Element {
     }
   }, [])
 
+  /** 切换分区：处理中禁止切换，切换时清空上一条反馈与进度。 */
   const switchSection = (id: SectionId): void => {
     if (busy) return
     setSection(id)
@@ -243,6 +254,7 @@ export function ToolsPanel({ onClose }: ToolsPanelProps): JSX.Element {
     setProgress(null)
   }
 
+  /** 让系统文件管理器定位到指定产物路径（反馈区「在文件夹中显示」按钮）。 */
   const reveal = (path: string): void => {
     void window.pdfApp.open.reveal(path)
   }
@@ -431,9 +443,14 @@ export function ToolsPanel({ onClose }: ToolsPanelProps): JSX.Element {
  * 1. 合并
  * ============================================================ */
 
+/**
+ * 合并工具：把多个 PDF 按列表顺序合并为一份新文件。
+ * 选择文件时自动去重；少于 2 份禁用执行。
+ */
 function MergeTool({ task }: { task: TaskApi }): JSX.Element {
   const [files, setFiles] = useState<string[]>([])
 
+  /** 追加选择的 PDF 并去重（保持已有顺序）。 */
   const add = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickPdfs()
     if (picked.length === 0) return
@@ -447,6 +464,7 @@ function MergeTool({ task }: { task: TaskApi }): JSX.Element {
       task.setFeedback({ kind: 'error', text: '请至少选择两个 PDF' })
       return
     }
+    // 主进程按 inputs 顺序合并并弹保存对话框
     await runTask(
       task,
       '正在合并…',
@@ -505,10 +523,16 @@ function MergeTool({ task }: { task: TaskApi }): JSX.Element {
  * 2. 拆分
  * ============================================================ */
 
+/**
+ * 拆分工具：两种模式 —— 每页拆成一个文件，或按页码区间（如 1-3,5,8-10）分别提取。
+ * 输出目录不选时由主进程弹文件夹选择框。
+ */
 function SplitTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 拆分模式：each = 逐页拆分；ranges = 按输入的页码范围逐个输出
   const [mode, setMode] = useState<'each' | 'ranges'>('each')
   const [ranges, setRanges] = useState('1-3,5')
+  // 可选输出目录；空表示执行时再选
   const [outputDir, setOutputDir] = useState('')
 
   useEffect(() => {
@@ -521,6 +545,7 @@ function SplitTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }):
   }
 
   const start = async (): Promise<void> => {
+    // 范围模式必须先填范围
     if (mode === 'ranges' && ranges.trim() === '') {
       task.setFeedback({ kind: 'error', text: '按范围拆分需要填写页码范围，例如 1-3,5' })
       return
@@ -625,8 +650,13 @@ function SplitTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }):
  * 3. 水印
  * ============================================================ */
 
+/** 水印预设色板（红/蓝/绿/灰/黑） */
 const WATERMARK_COLORS = ['#e5484d', '#2f7fe8', '#1a9e5c', '#8a8f99', '#000000']
 
+/**
+ * 水印工具：用 canvas 把中文水印文字画成透明 PNG（避免 pdf-lib 字体缺字），
+ * 再由主进程按透明度/角度/居中或平铺贴到每一页并另存。
+ */
 function WatermarkTool({
   task,
   currentDoc
@@ -635,6 +665,7 @@ function WatermarkTool({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 水印外观参数：文字/字号/颜色/透明度/旋转角度/排布
   const [text, setText] = useState('内部资料')
   const [fontSize, setFontSize] = useState(48)
   const [color, setColor] = useState('#e5484d')
@@ -655,6 +686,7 @@ function WatermarkTool({
       task,
       '正在加水印…',
       async () => {
+        // 渲染层先生成水印图片，主进程只负责叠加
         const image = renderWatermarkImage({ text, color, fontSize })
         return window.pdfApp.tools.watermark({
           sourcePath: source || undefined,
@@ -830,6 +862,10 @@ function WatermarkTool({
  * 4. 压缩
  * ============================================================ */
 
+/**
+ * 压缩工具：按档位把每页重新渲染成 JPEG，再交给主进程组装成新 PDF。
+ * 页面会变成图片（失去文字层），界面提示里已明确告知代价。
+ */
 function CompressTool({
   task,
   currentDoc,
@@ -840,6 +876,7 @@ function CompressTool({
   showToast: (text: string, ms?: number) => void
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 压缩档位：high / medium / small
   const [preset, setPreset] = useState<CompressPreset>('medium')
 
   useEffect(() => {
@@ -858,6 +895,7 @@ function CompressTool({
     let doc: Awaited<ReturnType<typeof openPdfForTools>> | null = null
     try {
       doc = await openPdfForTools(source)
+      // 渲染阶段占 0–90% 进度
       const pages = await renderPdfPages(doc, {
         dpi: config.dpi,
         format: 'jpeg',
@@ -885,6 +923,7 @@ function CompressTool({
         text: error instanceof Error ? error.message : String(error)
       })
     } finally {
+      // 释放 pdf.js 文档与忙碌态
       if (doc) void doc.destroy()
       task.setBusy(null)
     }
@@ -949,11 +988,19 @@ function CompressTool({
  * 5. 加密 / 解密
  * ============================================================ */
 
+/**
+ * 加密 / 解密工具。
+ * 加密：设置打开密码与可选权限密码，以及打印/复制/修改权限；
+ * 解密：输入当前密码后由主进程生成无保护副本。
+ */
 function ProtectTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }): JSX.Element {
+  // 当前模式：加密或移除保护
   const [mode, setMode] = useState<'encrypt' | 'decrypt'>('encrypt')
   const [source, setSource] = useState(currentDoc)
+  // 密码输入与确认（加密需要两次一致，解密填当前密码）
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  // 权限密码（留空则与打开密码相同）与三种权限开关
   const [ownerPassword, setOwnerPassword] = useState('')
   const [allowPrint, setAllowPrint] = useState(true)
   const [allowCopy, setAllowCopy] = useState(true)
@@ -964,6 +1011,7 @@ function ProtectTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }
   }, [currentDoc])
 
   const start = async (): Promise<void> => {
+    // 加密模式：密码至少 4 位且两次输入一致
     if (mode === 'encrypt') {
       if (password.length < 4) {
         task.setFeedback({ kind: 'error', text: '打开密码至少 4 位' })
@@ -974,6 +1022,7 @@ function ProtectTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }
         return
       }
     } else if (password.trim() === '') {
+      // 解密模式必须输入当前打开密码
       task.setFeedback({ kind: 'error', text: '请输入文档当前的打开密码' })
       return
     }
@@ -999,6 +1048,7 @@ function ProtectTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }
             }),
       mode === 'encrypt' ? '已加密并另存' : '已移除保护并另存'
     )
+    // 操作结束后清空密码输入，避免留在界面上
     setPassword('')
     setConfirm('')
     setOwnerPassword('')
@@ -1131,6 +1181,11 @@ function ProtectTool({ task, currentDoc }: { task: TaskApi; currentDoc: string }
  * 6. PDF ↔ 图片
  * ============================================================ */
 
+/**
+ * PDF ↔ 图片互转工具。
+ *  - PDF→图片：page 模式逐页导出（PNG/JPEG 可选 DPI），long 模式纵向拼成长图（超限自动分段）；
+ *  - 图片→PDF：按列表顺序把图片合成 PDF，页面尺寸可选等比 / A4 纵 / A4 横。
+ */
 function ConvertTool({
   task,
   currentDoc,
@@ -1140,11 +1195,14 @@ function ConvertTool({
   currentDoc: string
   showToast: (text: string, ms?: number) => void
 }): JSX.Element {
+  // 转换方向与源文件
   const [direction, setDirection] = useState<'pdf2img' | 'img2pdf'>('pdf2img')
   const [source, setSource] = useState(currentDoc)
+  // PDF→图片参数：格式、DPI、输出形式（分页/长图）
   const [format, setFormat] = useState<'png' | 'jpeg'>('png')
   const [dpi, setDpi] = useState(150)
   const [imgMode, setImgMode] = useState<'pages' | 'long'>('pages')
+  // 图片→PDF 输入列表与目标纸张尺寸
   const [images, setImages] = useState<string[]>([])
   const [pageSize, setPageSize] = useState<'fit' | 'a4' | 'a4-landscape'>('fit')
 
@@ -1152,6 +1210,7 @@ function ConvertTool({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 选择图片文件并去重合并。 */
   const pickImages = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickImages()
     if (picked.length === 0) return
@@ -1223,6 +1282,7 @@ function ConvertTool({
     }
   }
 
+  /** 统一处理 saveImages 的返回值反馈（成功带路径、取消、失败）。 */
   const reportSave = (
     result: { ok: boolean; canceled?: boolean; error?: string; path?: string; paths?: string[]; info?: Record<string, string | number> },
     success: string
@@ -1456,10 +1516,16 @@ function ConvertTool({
  * 7. Office → PDF
  * ============================================================ */
 
+/**
+ * Office → PDF 工具：调用本机已安装的 Office/WPS/LibreOffice 命令行转换，
+ * 挂载时查询可用转换器列表并在提示行展示。
+ */
 function OfficeTool({ task }: { task: TaskApi }): JSX.Element {
+  // 待转换的 Office 文件列表与检测到的本机转换器
   const [files, setFiles] = useState<string[]>([])
   const [converters, setConverters] = useState<OfficeConverterInfo[]>([])
 
+  // 挂载后异步探测可用的本地转换器（失败时显示为空列表）
   useEffect(() => {
     let alive = true
     void window.pdfApp.tools
@@ -1475,6 +1541,7 @@ function OfficeTool({ task }: { task: TaskApi }): JSX.Element {
     }
   }, [])
 
+  /** 添加 Office 文件并去重。 */
   const add = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickOffice()
     if (picked.length === 0) return
@@ -1496,6 +1563,7 @@ function OfficeTool({ task }: { task: TaskApi }): JSX.Element {
     )
   }
 
+  // 仅展示支持的转换器名称
   const labels = converters.map((c) => c.label).filter(Boolean)
 
   return (

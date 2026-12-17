@@ -104,16 +104,23 @@ const STEPS = [
   }
 ] as const
 
+/**
+ * 首次设置向导组件（五步：欢迎/主题/关联/快速启动/完成）。
+ * 不进 store 持久化，所有修改通过 onChange 冒泡给宿主窗口（OnboardingWindow）。
+ */
 export function FirstRunWizard({ settings, onChange }: Props) {
+  // 当前步骤索引；busy 防止重复提交；exts/autoStart 为本步未落盘的草稿值
   const [step, setStep] = useState(0)
   const [busy, setBusy] = useState(false)
   const [exts, setExts] = useState<string[]>(settings.associatedExts)
   const [autoStart, setAutoStart] = useState(settings.autoStart)
 
+  // 当前主题归属的主题包（识别不到时兜底为默认包）
   const pack: ThemePackId = PACK_IDS.includes(settings.theme as ThemePackId)
     ? (settings.theme as ThemePackId)
     : 'classic'
 
+  /** 选择主题包：写入该包的默认配色，并按包决定布局（Metro 用 office 布局）。 */
   const pickPack = (id: ThemePackId) => {
     if (busy) return
     void onChange({
@@ -122,6 +129,7 @@ export function FirstRunWizard({ settings, onChange }: Props) {
     })
   }
 
+  /** 勾选/取消某个文件后缀的关联草稿。 */
   const toggleExt = (ext: string) => {
     setExts((prev) => (prev.includes(ext) ? prev.filter((e) => e !== ext) : [...prev, ext]))
   }
@@ -152,6 +160,7 @@ export function FirstRunWizard({ settings, onChange }: Props) {
     })()
   }
 
+  /** 跳过向导：只需落盘 onboarded=true，避免每次启动都弹。 */
   const skip = async () => {
     if (busy) return
     setBusy(true)

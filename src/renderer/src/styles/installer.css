@@ -1,0 +1,580 @@
+/*
+ * HTML 安装器 / 卸载器界面样式（26B1V02）。
+ *
+ * 独立于阅读器主题：固定暖米色底 + 深色侧栏 + 琥珀强调色，
+ * 与官网下载页保持同一套视觉语言；类名统一带 qx- 前缀，避免污染主界面。
+ */
+
+html[data-installer],
+html[data-installer] body,
+html[data-installer] #root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #f5f1e8;
+}
+
+.qx-install {
+  --qx-bg: #f5f1e8;
+  --qx-card: #fffdf8;
+  --qx-ink: #2a2620;
+  --qx-ink-2: #5d5548;
+  --qx-muted: #8a8071;
+  --qx-line: #e3dac6;
+  --qx-accent: #e8a33d;
+  --qx-accent-deep: #c9822a;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--qx-bg);
+  color: var(--qx-ink);
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.qx-install *,
+.qx-install *::before,
+.qx-install *::after {
+  box-sizing: border-box;
+}
+
+/* ---------- 自绘标题栏 ---------- */
+.qx-titlebar {
+  flex: 0 0 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 16px;
+  background: #2b2721;
+  color: #f7f1e4;
+  -webkit-app-region: drag;
+}
+
+.qx-titlebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.qx-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--qx-accent);
+  color: #3a2a0c;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.qx-titlebar__tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.12);
+  color: #e8dcc4;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.qx-winbtns {
+  display: flex;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.qx-winbtn {
+  width: 46px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: #e8dcc4;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.qx-winbtn:hover {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+
+.qx-winbtn--close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.qx-winbtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ---------- 主体两栏 ---------- */
+.qx-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.qx-side {
+  position: relative;
+  flex: 0 0 292px;
+  overflow: hidden;
+  padding: 30px 26px 22px;
+  background: linear-gradient(158deg, #342f27 0%, #26221d 58%, #2e261c 100%);
+  color: #f6efe1;
+  display: flex;
+  flex-direction: column;
+}
+
+.qx-side__glow {
+  position: absolute;
+  width: 320px;
+  height: 320px;
+  right: -170px;
+  top: -130px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(232 163 61 / 0.38), rgb(232 163 61 / 0) 68%);
+  pointer-events: none;
+}
+
+.qx-side__icon {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  background: rgb(255 255 255 / 0.08);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 26px rgb(0 0 0 / 0.28);
+}
+
+.qx-side__eyebrow {
+  margin: 22px 0 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: var(--qx-accent);
+}
+
+.qx-side__title {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.26;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  color: #fffaf0;
+}
+
+.qx-side__desc {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: rgb(246 239 225 / 0.68);
+}
+
+.qx-meta {
+  margin: 24px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid rgb(255 255 255 / 0.12);
+  display: grid;
+  gap: 9px;
+}
+
+.qx-meta > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.qx-meta dt {
+  width: 46px;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: rgb(246 239 225 / 0.5);
+}
+
+.qx-meta dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: #f6efe1;
+  word-break: break-all;
+}
+
+.qx-badge {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--qx-accent);
+  color: #35260c;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.qx-side__foot {
+  position: relative;
+  margin: auto 0 0;
+  padding-top: 16px;
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: rgb(246 239 225 / 0.42);
+}
+
+.qx-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 30px 34px 24px;
+  background:
+    radial-gradient(520px 240px at 100% 0%, rgb(232 163 61 / 0.09), transparent 70%),
+    var(--qx-bg);
+  display: flex;
+}
+
+.qx-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  animation: qx-fade 180ms ease;
+}
+
+.qx-panel--center {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+@keyframes qx-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.qx-panel__head {
+  margin-bottom: 14px;
+}
+
+.qx-step {
+  display: inline-block;
+  margin-bottom: 8px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: #fdf1dc;
+  border: 1px solid #f2ddba;
+  color: var(--qx-accent-deep);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.qx-h2 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--qx-ink);
+}
+
+.qx-sub {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--qx-ink-2);
+}
+
+.qx-sub code,
+.qx-hint code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(42 38 32 / 0.06);
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--qx-ink-2);
+}
+
+.qx-label {
+  display: block;
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--qx-ink-2);
+}
+
+.qx-pathrow {
+  display: flex;
+  gap: 8px;
+}
+
+.qx-input,
+.qx-textarea {
+  width: 100%;
+  border: 1px solid var(--qx-line);
+  border-radius: 10px;
+  background: var(--qx-card);
+  color: var(--qx-ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 9px 12px;
+  outline: none;
+  user-select: text;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.qx-input--path {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.qx-textarea {
+  resize: none;
+  line-height: 1.65;
+}
+
+.qx-input:focus,
+.qx-textarea:focus {
+  border-color: var(--qx-accent);
+  box-shadow: 0 0 0 3px rgb(232 163 61 / 0.2);
+}
+
+.qx-hint {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--qx-muted);
+}
+
+.qx-options {
+  margin-top: 16px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 9px;
+  border: 1px solid var(--qx-line);
+  border-radius: 12px;
+  background: rgb(255 253 248 / 0.72);
+}
+
+.qx-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--qx-ink);
+}
+
+.qx-check input {
+  margin: 3px 0 0;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  accent-color: var(--qx-accent-deep);
+  cursor: pointer;
+}
+
+.qx-check--card {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--qx-line);
+  border-radius: 12px;
+  background: var(--qx-card);
+}
+
+.qx-check--card strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.qx-check--card small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qx-muted);
+}
+
+.qx-check--inline {
+  margin-top: 14px;
+  align-items: center;
+}
+
+.qx-alert {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.qx-alert--info {
+  background: #fdf4e4;
+  border: 1px solid #f0dcb8;
+  color: #7a5a24;
+}
+
+.qx-alert--error {
+  background: #fdeceb;
+  border: 1px solid #f3c5c2;
+  color: #a12a25;
+}
+
+.qx-actions {
+  margin-top: auto;
+  padding-top: 20px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.qx-actions--center {
+  justify-content: center;
+  padding-top: 22px;
+}
+
+.qx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 84px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 100ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.qx-btn:active {
+  transform: translateY(1px);
+}
+
+.qx-btn--lg {
+  padding: 10px 24px;
+  font-size: 13.5px;
+}
+
+.qx-btn--primary {
+  background: var(--qx-accent);
+  color: #38280c;
+  box-shadow: 0 6px 16px rgb(232 163 61 / 0.32);
+}
+
+.qx-btn--primary:hover {
+  background: #f0af52;
+}
+
+.qx-btn--danger {
+  background: #cf463d;
+  color: #fff;
+  box-shadow: 0 6px 16px rgb(207 70 61 / 0.26);
+}
+
+.qx-btn--danger:hover {
+  background: #dc564d;
+}
+
+.qx-btn--ghost {
+  background: var(--qx-card);
+  border-color: var(--qx-line);
+  color: var(--qx-ink);
+}
+
+.qx-btn--ghost:hover {
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(60 45 20 / 0.08);
+}
+
+.qx-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------- 进度 / 完成 ---------- */
+.qx-spinner {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 16px;
+  border-radius: 50%;
+  border: 4px solid #f1e4cb;
+  border-top-color: var(--qx-accent-deep);
+  animation: qx-spin 820ms linear infinite;
+}
+
+@keyframes qx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.qx-progress {
+  width: min(360px, 100%);
+  height: 10px;
+  margin-top: 18px;
+  border-radius: 999px;
+  background: #ece2cf;
+  overflow: hidden;
+}
+
+.qx-progress__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--qx-accent-deep), var(--qx-accent));
+  transition: width 160ms ease;
+}
+
+.qx-percent {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--qx-accent-deep);
+  letter-spacing: 0.04em;
+}
+
+.qx-note {
+  margin: 14px 0 0;
+  font-size: 11.5px;
+  color: var(--qx-muted);
+}
+
+.qx-done-icon {
+  width: 68px;
+  height: 68px;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  background: #e7f4ea;
+  color: #2f8f4e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 22px rgb(47 143 78 / 0.16);
+}
+
+.qx-done-icon--plain {
+  background: #f6efe2;
+  color: #8b6a32;
+  box-shadow: none;
+}

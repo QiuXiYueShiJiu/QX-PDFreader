@@ -30,6 +30,10 @@ interface OutlineItem {
  * 于是工具栏的「搜索」按钮改不动它 —— 点上去只会把 showSearch 翻个面，
  * 用户看到的是「按了没反应」。提上去之后按钮和标签页才是同一个真相。
  */
+/**
+ * 左侧栏根组件：页签在缩略图 / 目录 / 搜索之间切换。
+ * 页签状态放在 store（sidebarTab），工具栏按钮才能与这里联动。
+ */
 export function Sidebar({ doc, width }: { doc: PDFDocumentProxy | null; width: number }): JSX.Element {
   const tab = useViewer((s) => s.sidebarTab)
   const setTab = useViewer((s) => s.setSidebarTab)
@@ -82,6 +86,7 @@ export function Sidebar({ doc, width }: { doc: PDFDocumentProxy | null; width: n
  * 缩略图
  * ============================================================ */
 
+/** 缩略图列表：当前页变化时把它滚动到可见区域。 */
 function Thumbnails({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
   const pageCount = useViewer((s) => s.pageCount)
   const page = useViewer((s) => s.page)
@@ -94,7 +99,7 @@ function Thumbnails({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
     if (!list || !page) return
     const el = list.querySelector<HTMLElement>(`[data-thumb="${page}"]`)
     if (el) el.scrollIntoView({ block: 'nearest' })
-  }, [page])
+  }, [page, pageCount, doc])
 
   if (!doc) {
     return <p className="sidebar__empty">未打开文档</p>
@@ -109,6 +114,7 @@ function Thumbnails({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
   )
 }
 
+/** 单个缩略图按钮：用 IntersectionObserver 懒光栅化，靠近视口才开始画。 */
 function Thumb({
   doc,
   pageNumber,
@@ -174,6 +180,7 @@ function Thumb({
  * 目录（大纲）
  * ============================================================ */
 
+/** 文档目录（大纲）面板：异步读取大纲并按嵌套结构渲染，可折叠。 */
 function Outline({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
   const [items, setItems] = useState<OutlineItem[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -248,6 +255,7 @@ function Outline({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
   )
 }
 
+/** 目录树节点：有子项时显示折叠箭头（顶层默认展开）。 */
 function OutlineRow({
   item,
   depth,
@@ -299,6 +307,10 @@ interface SearchHit {
   snippet: string
 }
 
+/**
+ * 全文搜索面板：300ms 防抖 + 逐页扫描文本，每页最多保留 20 条命中；
+ * 通过递增 token 让旧一轮搜索在翻页循环中尽早退出。
+ */
 function SearchPanel({ doc }: { doc: PDFDocumentProxy | null }): JSX.Element {
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<SearchHit[]>([])

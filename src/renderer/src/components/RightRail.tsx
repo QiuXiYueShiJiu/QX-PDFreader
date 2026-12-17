@@ -51,6 +51,7 @@ const RAIL_TINY_HEIGHT = 680
  * 这里不再需要，留着会变成「改了没人用」的死常量。
  */
 
+/** 右侧栏单按钮（图标 + 标签，支持激活态与危险色）。 */
 function RailButton({
   icon,
   label,
@@ -101,6 +102,11 @@ function RailButton({
  *   渲染层只负责把请求发出去（见本文件底部的 RailButton）。
  */
 
+/**
+ * 右侧竖排视图工具条：翻页、缩放、课堂辅助（聚光/黑屏/放大镜）、
+ * 旋转、主题商店/插件商店/设置入口与退出应用；
+ * 视口高度过矮时把翻页与缩放收进弹出面板（tiny 状态）。
+ */
 export function RightRail(): JSX.Element {
   const hasDoc = useViewer((s) => s.filePath !== '')
   const page = useViewer((s) => s.page)

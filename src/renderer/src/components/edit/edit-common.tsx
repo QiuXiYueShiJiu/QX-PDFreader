@@ -15,10 +15,12 @@ import { CONTENT_ANNOTATION_TYPES, type Annotation, type AnnotationRect } from '
 
 /** 字号档位（页面坐标像素）：12 起跳保证触屏上也点得准，32 封顶免得一行放不下几个字 */
 export const FONT_SIZES = [12, 14, 16, 20, 24, 32] as const
+/** 默认字号（新建文字物件的初始值）。 */
 export const DEFAULT_FONT_SIZE = 16
 
 /** 线宽档位（页面坐标像素） */
 export const STROKE_WIDTHS = [1, 2, 4, 6] as const
+/** 默认线宽（页面坐标像素）。 */
 export const DEFAULT_STROKE_WIDTH = 2
 
 /** 文本框行高倍数：与 anno-export.ts 的 TEXT_LINE_HEIGHT 必须一致，否则导出会串行 */
@@ -46,6 +48,7 @@ export const MIN_LINE_THICKNESS = 6
 export const IMAGE_MAX_RATIO = 0.6
 
 export type Corner = 'nw' | 'ne' | 'sw' | 'se'
+/** 选中物件的四个缩放角句柄（nw=左上 …）。 */
 export const CORNERS: readonly Corner[] = ['nw', 'ne', 'sw', 'se']
 
 export interface PageBounds {
@@ -58,6 +61,7 @@ export function isContentAnnotation(item: Annotation): boolean {
   return (CONTENT_ANNOTATION_TYPES as readonly string[]).includes(item.type)
 }
 
+/** 数值夹紧到 [min, max] 区间。 */
 export function clamp(value: number, min: number, max: number): number {
   if (value < min) return min
   if (value > max) return max
@@ -182,6 +186,7 @@ export const DRAG_THRESHOLD = 1.5
 export const SHAPE_FILL_ALPHA = 0.22
 
 /** 虚线节拍（相对线宽的倍数）：3 实 2 虚，粗线也保持同样的疏密感 */
+/** 虚线周期：实线段长度为线宽 × DASH_ON，空白段为线宽 × DASH_OFF。 */
 export const DASH_ON = 3
 export const DASH_OFF = 2
 

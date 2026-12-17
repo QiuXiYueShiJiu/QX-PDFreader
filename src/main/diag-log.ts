@@ -52,6 +52,10 @@ export function diagLogPath(): string {
   }
 }
 
+/**
+ * 初始化诊断日志（仅在带 --diag-render 或存在标记文件时启用）。
+ * 启用后会把上一次的 render-diag.log 改名备份并清空写入本次会话；返回是否启用。
+ */
 export function initDiagLog(): boolean {
   try {
     logPath = join(app.getPath('userData'), 'render-diag.log')
@@ -104,6 +108,7 @@ export function diagLine(text: string): void {
   }
 }
 
+/** 返回当前诊断日志字节数；不可读时返回 -1。 */
 export function diagBytes(): number {
   try {
     return existsSync(logPath) ? statSync(logPath).size : 0

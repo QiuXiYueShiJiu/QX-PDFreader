@@ -36,8 +36,10 @@ export interface ZoomAnchorInput {
 /** 算出缩放后应设置的滚动位置，使锚点在屏幕上保持不动 */
 export function anchoredScroll(input: ZoomAnchorInput): { left: number; top: number } {
   const { scroll, anchor, contentOffset, fromScale, toScale } = input
+  // 防除零：非法 fromScale 时退化为不缩放
   const ratio = fromScale > 0 ? toScale / fromScale : 1
 
+  // 按文件头的公式分别计算水平、垂直滚动目标，使锚点内容停在原来的屏幕位置
   return {
     left: (scroll.left + anchor.x - contentOffset.x) * ratio + contentOffset.x - anchor.x,
     top: (scroll.top + anchor.y - contentOffset.y) * ratio + contentOffset.y - anchor.y
@@ -52,12 +54,15 @@ export function anchoredScroll(input: ZoomAnchorInput): { left: number; top: num
  *   两者正好构成我们需要的「内容坐标系」。
  */
 export function pageContentOffset(pageEl: HTMLElement | null): { x: number; y: number } {
+  // 空引用兜底：尚未挂载页面时不偏移
   if (!pageEl) return { x: 0, y: 0 }
   // 用 rect 推算更稳：滚动容器的 scrollTop 已经包含了所有偏移
   const container = pageEl.closest<HTMLElement>('.viewer-scroll')
+  // 不在滚动容器内时退回布局偏移量
   if (!container) return { x: pageEl.offsetLeft, y: pageEl.offsetTop }
   const pageRect = pageEl.getBoundingClientRect()
   const containerRect = container.getBoundingClientRect()
+  // 屏幕坐标差 + 容器已滚动量 = 页面在滚动内容坐标系里的绝对位置
   return {
     x: pageRect.left - containerRect.left + container.scrollLeft,
     y: pageRect.top - containerRect.top + container.scrollTop

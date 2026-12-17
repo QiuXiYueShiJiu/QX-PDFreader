@@ -41,7 +41,14 @@ import type {
   SaveBinaryPayload,
   SignPayload
 } from '@shared/pdf-advanced'
-import type { OpenPayload } from '../../preload/index'
+import type {
+  InstallerInfo,
+  InstallerInstallPayload,
+  InstallerProgress,
+  InstallerResult,
+  InstallerUninstallPayload,
+  OpenPayload
+} from '../../preload/index'
 
 export interface OpenResult {
   ok: boolean
@@ -58,6 +65,15 @@ export interface PdfAppApi {
     reveal: (filePath: string) => Promise<boolean>
     external: (filePath: string) => Promise<boolean>
     url: (url: string) => Promise<{ ok: boolean; error?: string }>
+  }
+  /** 拖放文件取磁盘路径（Electron 32+ 必须经 webUtils） */
+  files: {
+    pathForFile: (file: File) => string
+  }
+  /** 分屏对比参考窗 */
+  compare: {
+    pick: () => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
+    allow: (filePath: string) => Promise<boolean>
   }
   create: {
     /** 新建空白 PDF（页数/纸张/方向/底色），成功后直接作为文档打开 */
@@ -106,6 +122,8 @@ export interface PdfAppApi {
     toggleMaximize: () => Promise<boolean>
     close: () => Promise<void>
     isMaximized: () => Promise<boolean>
+    /** 进入 / 退出系统全屏（放映模式） */
+    setFullscreen: (on: boolean) => Promise<boolean>
     /** 全屏阅读（工具条左四按钮里的「全屏」），返回切换**后**的状态 */
     toggleFullscreen: () => Promise<boolean>
     isFullscreen: () => Promise<boolean>
@@ -164,6 +182,8 @@ export interface PdfAppApi {
      */
     /** 报到：渲染层已挂好 pdf:open 监听（主进程据此冲洗待打开队列） */
     rendererReady: () => Promise<boolean>
+    /** 把标签页拆到独立新窗口（同配置打开同一文件并定位到指定页） */
+    detachWindow: (filePath: string, page?: number) => Promise<boolean>
     openDefaultApps: () => Promise<{ ok: boolean; error?: string }>
       assocList: () => Promise<{ exts: string[]; current: string[] }>
       assocApply: (exts: string[]) => Promise<{ ok: boolean; applied: string[]; error?: string }>
@@ -307,6 +327,18 @@ export interface PdfAppApi {
   onPluginToast: (
     handler: (payload: { pluginId: string; message: string; kind?: string }) => void
   ) => () => void
+  /** HTML 安装器 / 卸载器桥 */
+  installer: {
+    info: () => Promise<InstallerInfo>
+    pickDir: (current?: string) => Promise<string | null>
+    install: (payload: InstallerInstallPayload) => Promise<InstallerResult>
+    uninstall: (payload: InstallerUninstallPayload) => Promise<InstallerResult>
+    launch: (exePath: string) => Promise<boolean>
+    finish: () => Promise<void>
+    minimize: () => Promise<void>
+    close: () => Promise<void>
+    onProgress: (handler: (p: InstallerProgress) => void) => () => void
+  }
 }
 
 /** 更新检查结果（与 src/main/updater.ts 的 UpdateCheckResult 同形） */

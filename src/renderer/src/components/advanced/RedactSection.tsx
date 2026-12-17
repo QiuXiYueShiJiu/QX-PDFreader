@@ -26,6 +26,7 @@ interface TempBox {
   y2: number
 }
 
+/** 归一化用户拖出的矩形：把任意方向的起止点转成左上角 + 宽高。 */
 function normalizeBox(box: TempBox): RedactionBox {
   return {
     x: Math.min(box.x1, box.x2),
@@ -35,6 +36,10 @@ function normalizeBox(box: TempBox): RedactionBox {
   }
 }
 
+/**
+ * 安全遮盖分区：在页面预览上拖黑框，按页收集遮盖区域，
+ * 最后一次性把含框的页渲染成位图并替换原页。
+ */
 export function RedactSection({
   task,
   currentDoc
@@ -42,20 +47,30 @@ export function RedactSection({
   task: TaskApi
   currentDoc: string
 }): JSX.Element {
+  // 源文件默认跟随当前打开的文档，也允许通过 SourcePicker 换文件
   const [source, setSource] = useState(currentDoc)
+  // 当前预览页（1 起）
   const [page, setPage] = useState(1)
   const [pageCount, setPageCount] = useState(0)
+  // 当前页的 PDF 尺寸（点），用于把屏幕坐标换算成页面坐标
   const [pageSize, setPageSize] = useState({ width: 595.28, height: 841.69 })
+  // 当前页预览图（JPEG dataURL）
   const [preview, setPreview] = useState<string>('')
+  // 按页码（1 起）收集的遮盖框列表；切页不丢失
   const [boxesByPage, setBoxesByPage] = useState<Record<number, RedactionBox[]>>({})
+  // 拖拽过程中的临时框
   const [temp, setTemp] = useState<TempBox | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 拖拽起点（页面坐标系），null 表示当前没有在拖
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+  // 预览舞台 DOM，用于把指针坐标映射到页面坐标
   const overlayRef = useRef<HTMLDivElement | null>(null)
+  // 缓存的 pdf.js 文档，切换源文件或卸载时销毁
   const docRef = useRef<PDFDocumentProxy | null>(null)
   const docPathRef = useRef<string>('')
 
+  /** 按路径复用已打开的文档；换文件时先释放旧文档再打开新的。 */
   const ensureDoc = useCallback(async (filePath: string): Promise<PDFDocumentProxy> => {
     if (docRef.current && docPathRef.current === filePath) return docRef.current
     if (docRef.current) void docRef.current.destroy()
@@ -65,6 +80,7 @@ export function RedactSection({
     return doc
   }, [])
 
+  /** 渲染指定页的预览图，并把页码夹紧到文档范围内。 */
   const renderPreview = useCallback(
     async (filePath: string, pageNo: number): Promise<void> => {
       if (!filePath) return
@@ -75,8 +91,10 @@ export function RedactSection({
         setPageCount(doc.numPages)
         const target = Math.min(Math.max(1, pageNo), doc.numPages)
         const pdfPage = await doc.getPage(target)
+        // 用 scale=1、rotation=0 取原始页面尺寸作为坐标基准
         const base = pdfPage.getViewport({ scale: 1, rotation: 0 })
         setPageSize({ width: base.width, height: base.height })
+        // 预览固定显示宽度 460px，高度按比例
         const displayWidth = 460
         const scale = displayWidth / base.width
         const viewport = pdfPage.getViewport({ scale })
@@ -85,12 +103,14 @@ export function RedactSection({
         canvas.height = Math.max(1, Math.round(viewport.height))
         const ctx = canvas.getContext('2d')
         if (ctx) {
+          // 白底防止透明区域显示成黑色
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, canvas.width, canvas.height)
           const renderTask = pdfPage.render({ canvasContext: ctx, viewport })
           await (renderTask as unknown as { promise: Promise<void> }).promise
           setPreview(canvas.toDataURL('image/jpeg', 0.85))
         }
+        // 释放该页的渲染资源
         pdfPage.cleanup()
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause))
@@ -101,14 +121,17 @@ export function RedactSection({
     [ensureDoc]
   )
 
+  // 当前文档变化时，若还没选过源文件则跟随当前文档
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件或页码变化时自动刷新预览
   useEffect(() => {
     if (source) void renderPreview(source, page)
   }, [source, page, renderPreview])
 
+  // 组件卸载时释放文档资源
   useEffect(
     () => () => {
       if (docRef.current) void docRef.current.destroy()
@@ -119,6 +142,7 @@ export function RedactSection({
 
   /* ---------- 拖框 ---------- */
 
+  /** 指针的视口坐标 → 页面坐标（点）；舞台不可见时返回 null。 */
   const toPagePoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const overlay = overlayRef.current
     if (!overlay) return null
@@ -130,6 +154,7 @@ export function RedactSection({
     }
   }
 
+  /** 按下：记录起点并捕获指针，保证拖出区域外也能继续收到 move/up。 */
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (task.busy) return
     const point = toPagePoint(event.clientX, event.clientY)
@@ -139,6 +164,7 @@ export function RedactSection({
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
+  /** 移动：根据起点与当前点实时更新临时框。 */
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const start = dragStartRef.current
     if (!start || task.busy) return
@@ -147,6 +173,7 @@ export function RedactSection({
     setTemp({ x1: start.x, y1: start.y, x2: point.x, y2: point.y })
   }
 
+  /** 松开/离开：把临时框归一化后追加到当前页；过小的框视为误触丢弃。 */
   const onPointerUp = (): void => {
     const start = dragStartRef.current
     dragStartRef.current = null
@@ -158,10 +185,12 @@ export function RedactSection({
     setBoxesByPage((prev) => ({ ...prev, [page]: [...(prev[page] ?? []), box] }))
   }
 
+  // 当前页的框、总框数、含框的页码列表（用于状态展示与启用按钮）
   const currentBoxes = boxesByPage[page] ?? []
   const totalBoxes = Object.values(boxesByPage).reduce((sum, list) => sum + list.length, 0)
   const redactedPages = Object.keys(boxesByPage).filter((key) => (boxesByPage[Number(key)] ?? []).length > 0)
 
+  /** 撤销当前页最后一个框。 */
   const undo = (): void => {
     setBoxesByPage((prev) => {
       const list = [...(prev[page] ?? [])]
@@ -170,10 +199,15 @@ export function RedactSection({
     })
   }
 
+  /** 清空当前页所有框。 */
   const clearPage = (): void => {
     setBoxesByPage((prev) => ({ ...prev, [page]: [] }))
   }
 
+  /**
+   * 应用遮盖：逐页把「原页 + 黑框」渲染为位图交给主进程，
+   * 主进程用这些位图替换对应页，使原文内容从输出文件中消失。
+   */
   const apply = async (): Promise<void> => {
     const pagesWithBoxes = Object.entries(boxesByPage)
       .map(([key, list]) => ({ page: Number(key), boxes: list }))
@@ -194,6 +228,7 @@ export function RedactSection({
         const doc = await ensureDoc(source)
         const pages = []
         for (const item of pagesWithBoxes) {
+          // 以 150 DPI 把带黑框的页面位图化
           const rendered = await renderRedactedPage(doc, item.page, item.boxes, { dpi: 150 })
           pages.push({
             page: item.page,
@@ -203,12 +238,14 @@ export function RedactSection({
             height: rendered.height
           })
         }
+        // 主进程只替换传入的页，其余页保持原矢量内容
         return window.pdfApp.advanced.redact({ sourcePath: source, pages })
       },
       '安全遮盖完成'
     )
   }
 
+  /** 页面坐标 → 舞台内百分比定位，保证不同显示宽度下黑框位置准确。 */
   const boxStyle = (box: RedactionBox): CSSProperties => ({
     left: `${(box.x / pageSize.width) * 100}%`,
     top: `${(box.y / pageSize.height) * 100}%`,

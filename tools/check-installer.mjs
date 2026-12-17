@@ -118,6 +118,17 @@ for (const rel of FILES) {
     const rm = code.match(/^\s*RMDir\s+\/r\s+"([^"]+)"/i)
     if (rm) {
       const target = rm[1]
+      /*
+       * 26B1V01 起：卸载页提供「保留用户配置」勾选项，用户未勾选时清空数据目录。
+       * 这类清理必须带显式标记且位于条件分支内（前 8 行内出现 StrCmp $qxKeepUserData），
+       * 否则仍按原规则拦下。
+       */
+      const window = lines.slice(Math.max(0, i - 8), i).join('\n')
+      const guarded =
+        window.includes('[qx-uninstall-clean-userdata]') &&
+        window.includes('StrCmp $qxKeepUserData "1"') &&
+        window.includes('IfSilent qx_un_keep_userdata')
+      if (guarded) return
       const hit = DATA_DIRS.find((d) => target.toLowerCase() === d.toLowerCase())
       if (hit) {
         errs.push(`${at} 卸载/安装脚本递归删除了数据目录 ${hit} —— 覆盖升级会清档，必须删掉这句`)

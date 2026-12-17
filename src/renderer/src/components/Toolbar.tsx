@@ -22,7 +22,7 @@
  *   一旦它再渲染点什么，屏幕上立刻会多出第二条栏 —— 正是用户投诉的病。
  */
 
-import { Minus, Plus } from 'lucide-react'
+import { BookOpen, Minus, Plus, Presentation } from 'lucide-react'
 import { useViewer } from '../store'
 
 /**
@@ -64,6 +64,9 @@ export function StatusBar(): JSX.Element {
   const rotation = useViewer((s) => s.rotation)
   /** 右下角连续缩放滑条用 */
   const setZoom = useViewer((s) => s.setZoom)
+  /** 右下角沉浸式入口：放映（全屏 + 仅下方批注栏）/ 阅读（窗口内全屏） */
+  const immersive = useViewer((s) => s.immersive)
+  const toggleImmersive = useViewer((s) => s.toggleImmersive)
 
   const modeLabel: Record<string, string> = {
     single: '单页',
@@ -122,10 +125,42 @@ export function StatusBar(): JSX.Element {
 
       <span className="statusbar__item">{modeLabel[viewMode] ?? viewMode}</span>
       {rotation !== 0 ? <span className="statusbar__item">旋转 {rotation}°</span> : null}
+
+      {/*
+        右下角沉浸式入口（26B1V01 用户要求）：
+          放映 = 系统全屏，仅保留下方批注工具栏（BottomDock）；
+          阅读 = 窗口内全屏，隐藏标题栏/标签栏/功能区/侧栏/状态栏，只留正文。
+        再点一次或按 Esc 退出。
+      */}
+      <div className="statusbar__immersive" role="group" aria-label="沉浸模式">
+        <button
+          type="button"
+          className={`statusbar__mode-btn${immersive === 'presentation' ? ' is-active' : ''}`}
+          data-tb-id="enter-presentation"
+          aria-pressed={immersive === 'presentation'}
+          onClick={() => toggleImmersive('presentation')}
+          title="放映：全屏展示，仅保留下方批注工具栏（Esc 退出）"
+        >
+          <Presentation size={13} aria-hidden="true" />
+          <span>放映</span>
+        </button>
+        <button
+          type="button"
+          className={`statusbar__mode-btn${immersive === 'reading' ? ' is-active' : ''}`}
+          data-tb-id="enter-reading"
+          aria-pressed={immersive === 'reading'}
+          onClick={() => toggleImmersive('reading')}
+          title="阅读：窗口内全屏，隐藏顶部工具条与侧栏（Esc 退出）"
+        >
+          <BookOpen size={13} aria-hidden="true" />
+          <span>阅读</span>
+        </button>
+      </div>
     </footer>
   )
 }
 
+/** 判断是否已加载出有效文档（有页码且总页数 > 0），用于禁用缩放控件。 */
 function filePathPresent(page: number, pageCount: number): boolean {
   return page > 0 && pageCount > 0
 }

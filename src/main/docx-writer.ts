@@ -32,10 +32,12 @@ function stripXmlInvalid(text: string): string {
   return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
 }
 
+/** 先剔除 XML 非法控制字符，再做实体转义（生成合法 WordprocessingML 文本）。 */
 function escapeXml(text: string): string {
   return escapeXmlCore(stripXmlInvalid(text))
 }
 
+/** 把五个 XML 保留字符转成实体。 */
 function escapeXmlCore(text: string): string {
   return text
     .replaceAll('&', '&amp;')

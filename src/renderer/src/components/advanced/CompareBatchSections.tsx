@@ -32,6 +32,11 @@ import { baseName, describeInfo, fileName, SourcePicker, Switch, type TaskApi } 
  * 1. 文档比较
  * ============================================================ */
 
+/**
+ * 文档比较分区。
+ * 流程：分别提取 A/B 两份文档每页文本 → 逐页行级 LCS 比较 → 展示统计与差异样本；
+ * 可导出纯文本/网页报告，或把有差异的页渲染成左右并排的对照 PDF。
+ */
 export function CompareSection({
   task,
   currentDoc
@@ -39,24 +44,31 @@ export function CompareSection({
   task: TaskApi
   currentDoc: string
 }): JSX.Element {
+  // 文档 A 默认取当前打开的文档，文档 B 需手动选择
   const [sourceA, setSourceA] = useState(currentDoc)
   const [sourceB, setSourceB] = useState('')
+  // 比较选项：是否忽略空白与大小写
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(true)
   const [ignoreCase, setIgnoreCase] = useState(false)
+  // 比较结果；null 表示还没比较
   const [summary, setSummary] = useState<CompareSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // running 控制比较中的界面禁用，exporting 控制对照 PDF 生成中
   const [running, setRunning] = useState(false)
   const [exporting, setExporting] = useState(false)
 
+  // 当前文档变化时补全初始文档 A
   useEffect(() => {
     setSourceA((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 选择文档 B（取文件对话框的第一份 PDF）。 */
   const pickB = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickPdfs()
     if (picked.length > 0) setSourceB(picked[0])
   }
 
+  /** 执行比较：依次提字（前 80% 进度）→ 逐页比较（85%~100%）。 */
   const start = async (): Promise<void> => {
     if (!sourceA || !sourceB) {
       task.setFeedback({ kind: 'error', text: '请分别选择文档 A 与文档 B' })
@@ -72,16 +84,19 @@ export function CompareSection({
     let docB = null
     try {
       docA = await openPdfForTools(sourceA)
+      // 提字阶段占进度 0–40%
       const pagesA = await extractTextPages(docA, (done, total) =>
         task.setProgress(Math.round((done / total) * 40))
       )
       task.setBusy('正在提取文档 B…')
       docB = await openPdfForTools(sourceB)
+      // 文档 B 提字占 40–80%
       const pagesB = await extractTextPages(docB, (done, total) =>
         task.setProgress(40 + Math.round((done / total) * 40))
       )
       task.setBusy('正在比对…')
       task.setProgress(85)
+      // 纯函数比较：逐页行级 LCS 差异
       const result = comparePageTexts(pagesA, pagesB, { ignoreWhitespace, ignoreCase })
       setSummary(result)
       task.setProgress(100)
@@ -94,6 +109,7 @@ export function CompareSection({
       setError(message)
       task.setFeedback({ kind: 'error', text: message })
     } finally {
+      // 比较结束立即释放两份 pdf.js 文档
       if (docA) void docA.destroy()
       if (docB) void docB.destroy()
       task.setBusy(null)
@@ -101,12 +117,14 @@ export function CompareSection({
     }
   }
 
+  /** 导出比较报告：txt 为纯文本版，html 为带高亮的网页版。 */
   const exportReport = async (format: 'txt' | 'html'): Promise<void> => {
     if (!summary) return
     const base = baseName(sourceA || '比较结果')
     const nameA = fileName(sourceA)
     const nameB = fileName(sourceB)
     if (format === 'txt') {
+      // 生成文本报告并转 UTF-8 字节交主进程弹保存框
       const text = buildCompareTextReport(summary, nameA, nameB)
       const result = await window.pdfApp.advanced.saveBinary({
         defaultName: `${base}-比较报告.txt`,
@@ -115,6 +133,7 @@ export function CompareSection({
       })
       reportFeedback(result, '报告已保存')
     } else {
+      // HTML 报告直接编码为 UTF-8 字节
       const html = buildCompareHtmlReport(summary, nameA, nameB)
       const result = await window.pdfApp.advanced.saveBinary({
         defaultName: `${base}-比较报告.html`,
@@ -125,6 +144,7 @@ export function CompareSection({
     }
   }
 
+  /** 把主进程 saveBinary 的返回值统一转成界面反馈。 */
   const reportFeedback = (
     result: { ok: boolean; canceled?: boolean; error?: string; path?: string },
     success: string
@@ -156,6 +176,7 @@ export function CompareSection({
       docA = await openPdfForTools(sourceA)
       docB = await openPdfForTools(sourceB)
       const images = []
+      // 逐张差异页渲染为 A/B 并排位图（前 80% 进度）
       for (let index = 0; index < changed.length; index += 1) {
         const page = changed[index]
         const image = await composeSideBySidePage(
@@ -169,6 +190,7 @@ export function CompareSection({
         task.setProgress(Math.round(((index + 1) / changed.length) * 80))
       }
       task.setBusy('正在写入对照 PDF…')
+      // 每张并排图作为新 PDF 的一页
       const result = await window.pdfApp.advanced.comparePdf({
         sourcePath: sourceA,
         defaultName: `${baseName(sourceA)}-对照.pdf`,
@@ -192,6 +214,7 @@ export function CompareSection({
     }
   }
 
+  // 只筛出有差异的页用于列表展示与对照导出
   const changedPages = summary?.pages.filter((page) => page.changed) ?? []
 
   return (
@@ -306,8 +329,10 @@ export function CompareSection({
  * 2. 批量处理
  * ============================================================ */
 
+/** 批量处理支持的操作类型 */
 type BatchOp = 'headerfooter' | 'bates' | 'encrypt' | 'watermark' | 'compress' | 'pdf2img'
 
+/** 下拉框选项定义及悬停提示 */
 const BATCH_OPERATIONS: Array<{ value: BatchOp; label: string; tip: string }> = [
   { value: 'headerfooter', label: '页眉页脚 / 页码', tip: '每份都加同一套页脚（可含 {page}/{total}）' },
   { value: 'bates', label: '贝茨编号', tip: '每份从相同起始号开始编号' },
@@ -317,6 +342,7 @@ const BATCH_OPERATIONS: Array<{ value: BatchOp; label: string; tip: string }> = 
   { value: 'pdf2img', label: '导出图片', tip: '每份 PDF 逐页导出为 PNG / JPEG（各自一个子文件夹）' }
 ]
 
+/** 压缩三档预设：DPI 越低、JPEG 质量越低，体积越小 */
 const COMPRESS_PRESETS = {
   high: { label: '高质量', dpi: 150, quality: 0.86 },
   medium: { label: '均衡', dpi: 110, quality: 0.72 },
@@ -325,32 +351,45 @@ const COMPRESS_PRESETS = {
 
 type CompressPreset = keyof typeof COMPRESS_PRESETS
 
+/**
+ * 批量处理分区。
+ * 页眉页脚/贝茨/加密交给主进程一次 IPC 完成；
+ * 水印/压缩在渲染进程逐份调单文件接口；导出图片走 batchPdfToImages。
+ */
 export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
+  // 待处理文件列表（去重）与当前选择的操作
   const [files, setFiles] = useState<string[]>([])
   const [operation, setOperation] = useState<BatchOp>('headerfooter')
+  // 可选输出目录；空串表示写到源文件同目录
   const [outputDir, setOutputDir] = useState('')
 
+  // 页眉页脚参数
   const [footerCenter, setFooterCenter] = useState('第 {page} 页 / 共 {total} 页')
   const [headerRight, setHeaderRight] = useState('')
   const [fontSize, setFontSize] = useState(9)
 
+  // 贝茨编号参数
   const [batesPrefix, setBatesPrefix] = useState('DOC-')
   const [batesStart, setBatesStart] = useState(1)
   const [batesDigits, setBatesDigits] = useState(6)
 
+  // 加密密码与确认输入
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
 
+  // 水印参数：文字、颜色、透明度、旋转角度、排布方式
   const [watermarkText, setWatermarkText] = useState('内部资料')
   const [watermarkColor, setWatermarkColor] = useState('#c62828')
   const [watermarkOpacity, setWatermarkOpacity] = useState(0.16)
   const [watermarkRotation, setWatermarkRotation] = useState(30)
   const [watermarkPosition, setWatermarkPosition] = useState<'center' | 'tile'>('center')
 
+  // 压缩档位与导出图片参数
   const [compressPreset, setCompressPreset] = useState<CompressPreset>('medium')
   const [imageFormat, setImageFormat] = useState<'png' | 'jpeg'>('png')
   const [imageDpi, setImageDpi] = useState(150)
 
+  /** 添加待处理文件：多次选择结果合并并去重。 */
   const addFiles = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickPdfs()
     if (picked.length === 0) return
@@ -359,22 +398,32 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
     setFiles(merged)
   }
 
+  /** 选择输出目录。 */
   const pickFolder = async (): Promise<void> => {
     const dir = await window.pdfApp.tools.pickFolder()
     if (dir) setOutputDir(dir)
   }
 
+  /** 计算某份源文件的输出路径：目录 + 原文件名 + 后缀 + .pdf。 */
   const outPath = (file: string, suffix: string): string => {
     const base = baseName(file)
+    // 没指定输出目录时沿用源文件所在目录
     const dir = outputDir || file.replace(/[\\/][^\\/]+$/, '')
     return `${dir}\\${base}${suffix}.pdf`
   }
 
+  /**
+   * 执行批量处理。按操作类型分三条路径：
+   *  - pdf2img：渲染层批量导出图片；
+   *  - headerfooter / bates / encrypt：一次 IPC 交主进程处理；
+   *  - watermark / compress：渲染层逐份渲染并调用单文件接口。
+   */
   const start = async (): Promise<void> => {
     if (files.length === 0) {
       task.setFeedback({ kind: 'error', text: '请先添加要处理的 PDF' })
       return
     }
+    // 加密前在界面侧先校验密码长度与两次一致
     if (operation === 'encrypt') {
       if (password.length < 4) {
         task.setFeedback({ kind: 'error', text: '打开密码至少 4 位' })
@@ -392,6 +441,7 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
 
     try {
       if (operation === 'pdf2img') {
+        // 路径一：逐份 PDF 渲染为图片并各自输出到独立子文件夹
         const outcome = await batchPdfToImages(
           files,
           { dpi: imageDpi, format: imageFormat, outputRoot: outputDir || undefined },
@@ -412,10 +462,12 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
       }
 
       if (operation === 'headerfooter' || operation === 'bates' || operation === 'encrypt') {
+        // 路径二：主进程批量循环，一份文档一次处理，返回汇总 info
         const result = await window.pdfApp.advanced.batch({
           operation,
           files,
           outputDir: outputDir || undefined,
+          // 只传当前操作对应的配置块，避免多余参数
           headerFooter:
             operation === 'headerfooter'
               ? {
@@ -455,6 +507,7 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
 
       /* 水印 / 压缩：渲染层逐份处理 */
       const config = COMPRESS_PRESETS[compressPreset]
+      // 所有份共用同一张水印 PNG（只画一次）
       const image =
         operation === 'watermark'
           ? renderWatermarkImage({
@@ -466,12 +519,14 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
 
       const written: string[] = []
       const failed: string[] = []
+      // 逐份处理：单份失败记录后继续，最终汇总成功/失败数量
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index]
         task.setProgress(Math.round((index / files.length) * 100))
         task.setBusy(`${operation === 'watermark' ? '正在加水印' : '正在压缩'}（${index + 1}/${files.length}）：${fileName(file)}`)
         try {
           if (operation === 'watermark' && image) {
+            // 水印：主进程把水印图叠到每页上，输出到「-水印.pdf」
             const suffix = '-水印'
             const result = await window.pdfApp.tools.watermark({
               sourcePath: file,
@@ -484,6 +539,7 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
             if (result.ok && result.path) written.push(result.path)
             else failed.push(`${fileName(file)}：${result.error ?? '失败'}`)
           } else if (operation === 'compress') {
+            // 压缩：按档位 DPI 重新渲染每页为 JPEG，再由主进程重建 PDF
             const doc = await openPdfForTools(file)
             try {
               const pages = await renderPdfPages(doc, {
@@ -507,6 +563,7 @@ export function BatchSection({ task }: { task: TaskApi }): JSX.Element {
         }
       }
       task.setProgress(100)
+      // 只要有一份成功就按成功反馈，同时带上失败明细
       task.setFeedback({
         kind: written.length > 0 ? 'ok' : 'error',
         text: written.length > 0

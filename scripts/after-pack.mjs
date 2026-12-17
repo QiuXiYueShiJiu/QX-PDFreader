@@ -112,7 +112,7 @@ function applyIcon(exePath, icoPath) {
  *
  * @param version 四段式版本号，如 1.0.0.2
  */
-function applyVersionInfo(exePath, version, productName) {
+export function applyVersionInfo(exePath, version, productName, options = {}) {
   let ResEdit
   try {
     ResEdit = require('resedit')
@@ -122,11 +122,27 @@ function applyVersionInfo(exePath, version, productName) {
 
   const { NtExecutable, NtExecutableResource, Resource } = ResEdit
 
-  /* 版本号必须四段数字；缺段补 0，避免 resedit 因格式不对抛错 */
-  const parts = String(version)
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0)
-  while (parts.length < 4) parts.push(0)
+  /*
+   * 版本号（2026-12-17 起按论坛规范 XXCXXVXX，例如 26B1V01）。
+   * Windows 的固定版本字段只收四段数字，不能直接写 26B1V01；
+   * 固定字段用 [年份, 阶段序号(E0/B1/P2/S3), 中间版本, 小版本]，
+   * 文件属性里显示的文字版本仍用原始展示串 26B1V01。
+   * 兼容旧的四段数字/三段 semver。
+   */
+  const displayVersion = String(options.displayVersion ?? version)
+  const text = String(version).trim().replace(/^v/i, '')
+  const codeMatch = /^(\d{2})([A-Za-z])(\d+)V(\d+)$/.exec(text)
+  let parts
+  if (codeMatch) {
+    const rank = { E: 0, B: 1, P: 2, S: 3 }[codeMatch[2].toUpperCase()] ?? 1
+    parts = [Number(codeMatch[1]), rank, Number(codeMatch[3]), Number(codeMatch[4])]
+  } else {
+    parts = text
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0)
+    while (parts.length < 4) parts.push(0)
+    parts = parts.slice(0, 4)
+  }
   const verStr = parts.join('.')
 
   const exeBuffer = readFileSync(exePath)
@@ -148,12 +164,12 @@ function applyVersionInfo(exePath, version, productName) {
   vi.setProductVersion(...parts.slice(0, 4))
   vi.setStringValues(NEUTRAL, {
     ProductName: productName,
-    FileDescription: productName,
-    FileVersion: verStr,
-    ProductVersion: verStr,
-    OriginalFilename: `${productName}.exe`,
-    CompanyName: '秋夕课堂',
-    LegalCopyright: `Copyright (C) 2026 秋夕月拾旧`
+    FileDescription: options.fileDescription ?? productName,
+    FileVersion: displayVersion,
+    ProductVersion: displayVersion,
+    OriginalFilename: options.originalFilename ?? `${productName}.exe`,
+    CompanyName: options.companyName ?? '秋夕月拾旧',
+    LegalCopyright: options.legalCopyright ?? 'Copyright (C) 2026 秋夕月拾旧'
   })
   // 声明可用语言，与字符串表保持一致（坑 ②）
   vi.replaceAvailableLanguages([NEUTRAL])
@@ -162,7 +178,7 @@ function applyVersionInfo(exePath, version, productName) {
   res.outputResource(exe)
   writeFileSync(exePath, Buffer.from(exe.generate()))
 
-  return { ok: true, version: verStr, removed }
+  return { ok: true, version: displayVersion, numericVersion: verStr, removed }
 }
 
 export default async function afterPack(context) {
@@ -227,7 +243,13 @@ export default async function afterPack(context) {
      *   自己读原始字段最可靠。
      */
     const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'))
-    const version = pkg.buildVersion || pkg.version
+    /*
+     * Windows 的版本资源只接受四段数字；buildVersion 现在可能是 26S1V01 这种
+     * 展示型版本号，解析不了就退回 package.json 的 semver（26.1.0 → 26.1.0.0）。
+     */
+    const buildVer = String(pkg.buildVersion || pkg.build?.buildVersion || '')
+    const validBuild = /^\d+(\.\d+){0,3}$/.test(buildVer) || /^\d{2}[A-Za-z]\d+V\d+$/.test(buildVer)
+    const version = validBuild ? buildVer : String(pkg.build?.buildVersion || pkg.version)
     const r = applyVersionInfo(exePath, version, productName)
     console.log(
       r.ok

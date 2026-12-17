@@ -42,7 +42,7 @@ export function describeInfo(info: Record<string, string | number> | undefined):
     .join(' · ')
 }
 
-/** 文件大小显示 */
+/** 文件大小显示：非法/非正数返回 "—"，按 B / KB / MB 自动换算 */
 export function formatSize(bytes: number | string | undefined): string {
   const value = Number(bytes)
   if (!Number.isFinite(value) || value <= 0) return '—'
@@ -51,11 +51,13 @@ export function formatSize(bytes: number | string | undefined): string {
   return `${(value / 1024 / 1024).toFixed(2)} MB`
 }
 
+/** 去掉目录与扩展名的文件名（用作导出文件的默认前缀）。 */
 export function baseName(filePath: string): string {
   const name = filePath.split(/[\\/]/).pop() ?? filePath
   return name.replace(/\.[^.]+$/, '')
 }
 
+/** 只取路径最后一段（含扩展名），用于界面展示。 */
 export function fileName(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath
 }
@@ -72,6 +74,7 @@ export function SourcePicker({
   label?: string
   disabled?: boolean
 }): JSX.Element {
+  /** 弹出系统文件选择框，取第一份 PDF 作为新的源文件 */
   const pick = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickPdfs()
     if (picked.length > 0) onChange(picked[0])
@@ -80,6 +83,7 @@ export function SourcePicker({
     <div className="sb-field">
       <div className="sb-field-text">
         <span className="sb-field-label">{label}</span>
+        {/* 只显示文件名，完整路径放在 title 里供悬停查看 */}
         <span className="sb-field-hint" title={value || undefined}>
           {value ? fileName(value) : '还没选择文件（不选也可以直接执行，会弹选择框）'}
         </span>
@@ -117,21 +121,25 @@ export function FileList({
   disabled?: boolean
   showOrder?: boolean
 }): JSX.Element {
+  /** 把第 index 项与相邻项交换（上移 delta=-1 / 下移 delta=1），越界直接忽略 */
   const move = (index: number, delta: number): void => {
     const target = index + delta
     if (target < 0 || target >= files.length) return
     const next = [...files]
+    // 先摘出再插入，保持不可变更新以触发 React 重渲染
     const [item] = next.splice(index, 1)
     next.splice(target, 0, item)
     onChange(next)
   }
 
+  // 空列表占位文案
   if (files.length === 0) return <p className="tools-empty">还没选择文件</p>
 
   return (
     <ul className="tools-filelist">
       {files.map((file, index) => (
         <li key={`${file}-${index}`} className="tools-filelist__item">
+          {/* showOrder 时显示序号与上下移按钮（合并/多文件拼接依赖顺序） */}
           {showOrder ? <span className="tools-filelist__index">{index + 1}</span> : null}
           <span className="tools-filelist__name" title={file}>
             {fileName(file)}
@@ -158,6 +166,7 @@ export function FileList({
               </button>
             </>
           ) : null}
+          {/* 从列表中移除当前文件 */}
           <button
             type="button"
             className="sb-btn sb-btn-icon"
@@ -187,12 +196,15 @@ export async function runTask(
   }>,
   successLabel: string
 ): Promise<void> {
+  // 同一时间只允许一个任务在跑，避免重复点击并发写文件
   if (task.busy) return
+  // 先清掉上一条反馈并进入忙碌态
   task.setFeedback(null)
   task.setBusy(busyLabel)
   try {
     const result = await action()
     if (result.ok) {
+      // 成功：拼接产物路径数量、统计信息（info）与附加说明
       const info = describeInfo(result.info)
       const paths = result.paths ?? (result.path ? [result.path] : [])
       const suffix =
@@ -203,21 +215,24 @@ export async function runTask(
         path: paths[0]
       })
     } else if (result.canceled) {
+      // 用户主动取消（如保存对话框点了取消）不算错误
       task.setFeedback({ kind: 'info', text: '已取消' })
     } else {
       task.setFeedback({ kind: 'error', text: result.error ?? '操作失败' })
     }
   } catch (error) {
+    // 异常统一转成红色错误反馈，不向上抛以免打断面板
     task.setFeedback({
       kind: 'error',
       text: error instanceof Error ? error.message : String(error)
     })
   } finally {
+    // 无论结果如何都解除忙碌态
     task.setBusy(null)
   }
 }
 
-/** 开关（与设置面板同款外观） */
+/** 开关（与设置面板同款外观）：外层 label 让点击轨道也能切换隐藏的 checkbox */
 export function Switch({
   checked,
   onChange,

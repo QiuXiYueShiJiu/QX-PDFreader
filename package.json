@@ -1,9 +1,9 @@
 {
-  "name": "qiuxi-pdf-reader",
-  "version": "2.2.1",
+  "name": "QXClass",
+  "version": "26.2.1",
   "description": "秋夕-PDF阅读器 —— 面向教学一体机的双栏批注式 PDF 阅读工具",
   "main": "./out/main/index.js",
-  "author": "秋夕课堂",
+  "author": "秋夕月拾旧",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "scripts": {
@@ -15,7 +15,10 @@
     "patch:dpi": "node scripts/inject-dpi-manifest.mjs",
     "icons": "python tools/make-icons.py",
     "pack": "npm run build && electron-builder --win --x64 --dir",
-    "dist": "npm run build && electron-builder --win --x64"
+    "dist": "npm run build && node scripts/build-html-installer.mjs",
+    "pack:linux": "npm run build && electron-builder --linux dir",
+    "dist:linux": "npm run build && electron-builder --linux AppImage",
+    "dist:win": "npm run build && node scripts/build-html-installer.mjs"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",
@@ -140,13 +143,14 @@
     ],
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "秋夕-PDF阅读器",
-      "artifactName": "秋夕-PDF阅读器-2.2.1.0-安装程序.${ext}",
-      "include": "build/installer.nsh"
+      "artifactName": "秋夕-PDF阅读器-26B1V02-安装程序.${ext}",
+      "include": "build/installer.nsh",
+      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V02"
     },
     "afterPack": "scripts/after-pack.mjs",
     "extraResources": [
@@ -187,8 +191,30 @@
         "to": "guard/QiuXiGuard.exe"
       }
     ],
-    "productName": "秋夕-PDF阅读器"
+    "productName": "秋夕-PDF阅读器",
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "Office",
+      "icon": "build/icon.png",
+      "executableName": "qxclass",
+      "artifactName": "QXClass-${buildVersion}-${arch}.${ext}",
+      "synopsis": "秋夕-PDF阅读器（Linux 版）"
+    },
+    "buildVersion": "26B1V02"
   },
-  "buildVersion": "2.2.1.0",
+  "buildVersion": "26B1V02",
   "productName": "秋夕-PDF阅读器"
 }

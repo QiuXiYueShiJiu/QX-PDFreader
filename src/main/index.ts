@@ -15,11 +15,11 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, screen, shell } from 'electron'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 /*
  * ★ 审计 P2：原来这里用 pdf-lib，而 pdf-tools / pdf-advanced 用的是 @cantoo/pdf-lib。
@@ -40,12 +40,12 @@ import {
   writeLastPosition,
 } from './settings'
 import type { Annotation, OpenResult } from '@shared/types'
-import { checkForUpdate, currentVersion, downloadUpdate, installUpdate } from './updater'
+import { checkForUpdate, currentVersion } from './updater'
 import { ASSOC_EXTS, applyAssociations, isAutoStartOn, setAutoStart } from './associations'
 import { registerPdfAdvancedIpc } from './pdf-advanced'
 import { registerPdfToolsIpc } from './pdf-tools'
 import { registerImageToolsIpc } from './image-tools'
-import { loadPlugins, registerPluginIpc } from './plugins'
+import { loadPlugins, registerPluginIpc, setCurrentDocument } from './plugins'
 import { installIpcSenderGuard } from './ipc-guard'
 import { setPdfOpenHandler } from './plugin-host-io'
 import {
@@ -62,6 +62,27 @@ import { imageFormatOf } from './image-decode'
 import type { DecodedImage, ImageOpenMeta } from './image-decode'
 import { isThumbFresh, saveThumb, thumbPath } from './thumbs'
 import { ensureShellThumb } from './shell-thumb'
+
+/*
+ * HTML 安装器 / 卸载器模式（26B1V02）：
+ *   同一个可执行文件带 `--installer-mode`（安装包解压到临时目录后启动）或
+ *   `--uninstall`（已安装程序带参数启动）时，只跑安装/卸载界面与文件操作，
+ *   不初始化阅读器（单实例锁、协议、主窗口、插件、守护进程全都不启动）。
+ */
+const QX_INSTALLER_MODE = process.argv.includes('--installer-mode')
+const QX_UNINSTALL_MODE =
+  process.argv.includes('--uninstall') || process.argv.includes('--uninstall-elevated')
+
+if (QX_INSTALLER_MODE || QX_UNINSTALL_MODE) {
+  const sourceArg = process.argv.find((arg) => arg.startsWith('--source='))
+  void import('./installer-mode').then((m) =>
+    m.runInstallerMode({
+      uninstall: QX_UNINSTALL_MODE,
+      uninstallElevated: process.argv.includes('--uninstall-elevated'),
+      source: sourceArg ? sourceArg.slice('--source='.length) : ''
+    })
+  )
+} else {
 
 /*
  * 关联的图片格式：打开时先转一页 PDF，之后缩放/批注/OCR 都能用。
@@ -144,10 +165,12 @@ const LEGACY_USER_DATA_NAME = '秋夕月拾旧-PDF阅读器'
  * 是因为那次 dev 的 userData 恰好还是新名字。
  */
 
-/* 崩溃日志：此时 userData 已定，路径才对 */
-initCrashLog()
-prunePageCopies()
-pruneUpdatesDir()
+/*
+ * 崩溃日志 / 缓存清理不再在模块顶层无条件执行：
+ * 单实例锁失败的第二实例只是为了把文件路径转交给已有实例，几毫秒就退出，
+ * 却会在退出前把这几项磁盘扫描做一遍（用户感觉「双击文件后半天没反应」）。
+ * 现在挪到拿到锁之后启动时做，重活（清理）延后到首屏起来后再跑。
+ */
 
 /**
  * 待打开的**文件队列**。
@@ -233,6 +256,25 @@ const THUMB_TARGET = THUMB_MODE
 /** 缩略图模式下一次渲染的超时（毫秒）：超时就交白卷，让 explorer 落回图标 */
 const THUMB_TIMEOUT_MS = 20000
 
+/**
+ * 独立新窗口模式（26B1V01）：把标签页拖出标签栏时，会启动一个新的同配置实例，
+ * 携带「文件路径 + --detached-window + --page=N」。它跳过单实例锁与守护进程，
+ * 渲染层从 URL 查询参数读取待打开文件与页码。
+ */
+const DETACHED_FLAG = '--detached-window'
+const DETACHED_WINDOW = process.argv.includes(DETACHED_FLAG)
+const DETACHED_PAGE = (() => {
+  const hit = process.argv.find((arg) => arg.startsWith('--page='))
+  const n = Number(hit?.slice('--page='.length))
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 1
+})()
+const DETACHED_FILE = DETACHED_WINDOW
+  ? (() => {
+      const file = extractFileArg(process.argv)
+      return file ? resolve(file) : ''
+    })()
+  : ''
+
 /** 渲染层把 dataURL 送回来的「等待者」；thumb 模式下只会有一次 */
 let thumbResolve: ((dataUrl: string | null) => void) | null = null
 
@@ -247,11 +289,13 @@ let thumbResolve: ((dataUrl: string | null) => void) | null = null
  *   而且经常发生在主窗口开着的时候 —— 一旦走锁，argv 会被转发给已有实例
  *   然后本进程直接退出（缩略图永远渲不出来），所以这里必须跳过锁。
  */
-const gotLock = THUMB_MODE ? true : app.requestSingleInstanceLock()
+const gotLock = THUMB_MODE || DETACHED_WINDOW ? true : app.requestSingleInstanceLock()
 
 if (!gotLock) {
   app.quit()
 } else {
+  /* 崩溃日志：此时 userData 已定，路径才对（第二实例不需要初始化） */
+  initCrashLog()
   /* GPU / 工具进程退出：闪退里很常见，但默认完全无日志 */
   app.on('child-process-gone', (_e, details) => {
     console.error('[pdf] ★子进程退出：', JSON.stringify(details))
@@ -272,7 +316,7 @@ if (!gotLock) {
      *   正确语义：**用户主动启动**（这次 argv 里没有 --hidden）就是
      *   要求看到界面，隐藏状态应当被解除，而不是继续装死。
      */
-    if (!argv.includes('--hidden')) {
+    if (!argv.includes('--hidden') && !argv.includes('--background')) {
       HIDDEN_MODE = false
       startGuardian()
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -303,7 +347,7 @@ if (!gotLock) {
   const startFile =
     extractFileArg(process.argv) ??
     (process.env['PDF_READER_OPEN_FILE'] ? resolve(process.env['PDF_READER_OPEN_FILE']) : null)
-  if (startFile) queueOpen(startFile)
+  if (startFile && !DETACHED_WINDOW) queueOpen(startFile)
 
   void /* ★ 2026-11-09 审计：阅读器不需要任何浏览器权限，全部拒绝 */
 app.on('web-contents-created', (_e, contents) => {
@@ -318,20 +362,29 @@ app.whenReady().then(async () => {
    */
   installIpcSenderGuard()
   await onReady()
-  /* 孤儿卸载项清理放到窗口起来之后：扫注册表约 3 秒，不能挡在首屏前面 */
+  /*
+   * 低优先级维护任务放到窗口起来之后，且全部异步执行：
+   *   注册表扫描以前用 execFileSync（同步），会在启动后约 2.5 秒把主进程卡住数秒，
+   *   用户看到应用「未响应」（26B1V01 修复）。现在 execFile 异步，不阻塞 UI。
+   */
   setTimeout(() => {
-    try {
-      const removedOrphans = cleanOrphanUninstallEntries()
-      if (removedOrphans.length > 0) {
-        crashLog(
-          'orphan-uninstall-cleaned',
-          removedOrphans.map((e) => (e.displayName || '?') + ' @ ' + e.installLocation).join(' | '),
-        )
+    /* 旧工作副本 / 旧安装包的清理同样不占首屏（目录扫描可能很慢） */
+    prunePageCopies()
+    pruneUpdatesDir()
+    void (async () => {
+      try {
+        const removedOrphans = await cleanOrphanUninstallEntries()
+        if (removedOrphans.length > 0) {
+          crashLog(
+            'orphan-uninstall-cleaned',
+            removedOrphans.map((e) => (e.displayName || '?') + ' @ ' + e.installLocation).join(' | '),
+          )
+        }
+      } catch (error) {
+        crashLog('orphan-uninstall-failed', String(error))
       }
-    } catch (error) {
-      crashLog('orphan-uninstall-failed', String(error))
-    }
-  }, 2500)
+    })()
+  }, 3000)
 })
 }
 
@@ -359,6 +412,7 @@ let guardPath = ''
 let guardCleanFlag = ''
 let guardStarted = false
 
+/** 返回守护进程可执行文件的绝对路径（打包态在 resources/guard，开发态在 build/guard）。 */
 function guardExePath(): string {
   if (guardPath) return guardPath
   const dir = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
@@ -366,6 +420,7 @@ function guardExePath(): string {
   return guardPath
 }
 
+/** 启动窗口防丢失守护进程（隐藏/自动化模式下跳过，非 Windows 平台自动降级）。 */
 function startGuardian(): void {
   if (guardStarted) return
   if (HIDDEN_MODE) return // 自动化/隐藏实例不挂守护，免得测试时被杀就复活
@@ -420,6 +475,7 @@ function startGuardian(): void {
   }
 }
 
+/** 正常退出前写入「干净退出」标记，避免守护进程误判为崩溃而重新拉起。 */
 function markCleanExit(): void {
   if (!guardCleanFlag) return
   try {
@@ -428,10 +484,22 @@ function markCleanExit(): void {
     /* 写不进去就让它多活一次，无害 */
   }
 }
+/** Electron app ready 后的初始化：启动守护、注册协议与全部 IPC、创建主窗口并处理待打开文件。 */
 async function onReady(): Promise<void> {
   console.log('[pdf] 秋夕-PDF阅读器启动')
   console.log('[pdf] 待打开文件:', pendingOpens.length ? pendingOpens.join(', ') : '(无)')
-  startGuardian()
+  /* 缩略图模式只是被资源管理器唤起画一张图，绝不能拉守护进程：
+     它渲染完用 app.exit(0) 退出，不会写「干净退出」标记，守护进程会误判崩溃
+     并把完整主程序重新拉起来（后台多一个常驻进程 + 突然弹窗）。 */
+  /*
+   * 守护进程延后 1.2 秒启动：刚安装完首次启动时，安全软件正在扫描新 exe，
+   * 立刻再拉起一个子进程会明显拖慢首屏（用户反馈点完成后应用迟迟不出画面）。
+   */
+  if (!THUMB_MODE && !DETACHED_WINDOW) {
+    setTimeout(() => {
+      if (!guardStarted) startGuardian()
+    }, 1200)
+  }
 
   /* 渲染诊断（默认关闭，见 diag-log.ts 的说明） */
   if (initDiagLog()) {
@@ -448,8 +516,17 @@ async function onReady(): Promise<void> {
   registerPdfProtocol()
   registerIpc()
 
-  /* 资源管理器缩略图注册：幂等、免管理员、失败不影响启动 */
-  void ensureShellThumb()
+  /*
+   * 资源管理器缩略图注册：幂等、免管理员、失败不影响启动；缩略图模式本身不需要重复写注册表。
+   * 延后到首屏之后再检查/写入，避免启动时连续拉起多个 reg.exe 拖慢打开。
+   */
+  if (!THUMB_MODE && !DETACHED_WINDOW) {
+    setTimeout(() => {
+      void ensureShellThumb()
+    }, 2500)
+  }
+  /* 独立窗口通过 URL 查询参数自己打开文件，这里只需把该文件加入 pdf-file 协议白名单 */
+  if (DETACHED_WINDOW && DETACHED_FILE) allowDocPath(DETACHED_FILE)
 
   /* 缩略图模式不建主窗口：只需要一个隐藏的离屏窗口渲一页就退出 */
   if (THUMB_MODE) {
@@ -461,7 +538,7 @@ async function onReady(): Promise<void> {
    * 首次启动（全新安装，或从 2.0.x 第一次升到 2.1）：先开设置窗口。
    * 主窗口要等向导结束才创建 —— 这样不存在「设置页闪一下」的时间窗。
    */
-  if (!getSettings().onboarded) {
+  if (!getSettings().onboarded && !DETACHED_WINDOW) {
     console.log('[pdf] 首次启动：先开设置窗口')
     createOnboardingWindow()
     return
@@ -486,6 +563,8 @@ async function runThumbMode(): Promise<void> {
   }
 
   console.log('[thumb] 渲染缩略图：', THUMB_SOURCE, '→', THUMB_TARGET)
+  /* 渲染层用 pdf-file:// 协议读源文件，缩略图进程也必须先把它加入允许集 */
+  allowDocPath(THUMB_SOURCE)
 
   const win = new BrowserWindow({
     show: false,
@@ -598,6 +677,7 @@ function pruneUpdatesDir(keep = 1): void {
   }
 }
 
+/** 清理工作副本目录（userData/pages），只保留最近 keep 份，防止磁盘无限增长。 */
 function prunePageCopies(keep = 12): void {
   try {
     const dir = join(app.getPath('userData'), 'pages')
@@ -664,7 +744,9 @@ app.on('before-quit', () => {
   enteringQuit = true
   crashLog('before-quit', '用户或更新流程发起退出')
   console.log('[pdf] 生命周期：before-quit')
-  if (!stagedInstaller) return
+  /* 26B1V01 起程序不再拉取/安装更新包，退出时不做任何静默安装 */
+  stagedInstaller = ''
+  return
   if (hasUnsavedWork) {
     console.log('[update] 有未保存的批注，本次跳过静默安装：', stagedInstaller)
     return
@@ -733,11 +815,13 @@ process.on('exit', (code) => console.log('[pdf] 生命周期：process exit，co
  */
 const allowedDocPaths = new Set<string>()
 
+/** 把某个文档路径（及其工作副本）加入 pdf-file 协议的允许访问集合。 */
 function allowDocPath(p: string): void {
   if (!p) return
   allowedDocPaths.add(normalize(resolve(p)).toLowerCase())
 }
 
+/** 判断路径是否可被 pdf-file:// 协议读取：已打开的文档、工作副本、缩略图/图片缓存、插件数据等。 */
 function isPathAllowed(p: string): boolean {
   const full = normalize(resolve(p)).toLowerCase()
   if (allowedDocPaths.has(full)) return true
@@ -752,6 +836,7 @@ function isPathAllowed(p: string): boolean {
   return false
 }
 
+/** 注册流式读取本地 PDF 的自定义协议 pdf-file://（带路径白名单校验与 Range/HEAD 支持）。 */
 function registerPdfProtocol(): void {
   protocol.handle('pdf-file', async (request) => {
     const filePath = decodePathFromUrl(request.url)
@@ -854,7 +939,13 @@ function decodePathFromUrl(rawUrl: string): string | null {
  * 因此提供一个显式开关，让窗口从创建到销毁都保持隐藏，
  * 不依赖外部的 -WindowStyle Hidden 之类的技巧（实测不可靠且难以排查）。
  */
-let HIDDEN_MODE = process.argv.includes('--hidden')
+/*
+ * 开机自启（后台常驻）用 --background：同样不显示窗口，但保留 Chromium 的
+ * 后台节流 —— 之前自启直接复用 --hidden，而后台节流原本只为自动化测试关掉，
+ * 结果用户不开应用时后台进程也全速跑定时器/渲染，白占 CPU 与电量。
+ */
+const BACKGROUND_START = process.argv.includes('--background')
+let HIDDEN_MODE = process.argv.includes('--hidden') || BACKGROUND_START
 
 /*
  * ★ 录屏模式（QX_CAPTURE=1）：窗口不显示在屏幕上，但保持「可见」状态并关掉节流，
@@ -1041,6 +1132,7 @@ interface BuildBranding {
   support?: string
 }
 
+/** 读取构建期注入的品牌/版本信息（resources 或工程 build 目录），缺失时返回空对象。 */
 function readBuildInfo(): BuildBranding {
   const candidates = [
     /* 打包后：resources/build-info.json（extraResources 的落点） */
@@ -1062,6 +1154,7 @@ function readBuildInfo(): BuildBranding {
   return {}
 }
 
+/** 汇总应用版本、构建号、版权与公开网址等「关于」信息（供设置面板展示）。 */
 function appVersionInfo(): {
   product: string
   version: string
@@ -1135,7 +1228,7 @@ function createOnboardingWindow(): void {
       nodeIntegration: false,
       spellcheck: false,
       webSecurity: true,
-      backgroundThrottling: !(HIDDEN_MODE && !CAPTURE_MODE)
+      backgroundThrottling: !(HIDDEN_MODE && !BACKGROUND_START && !CAPTURE_MODE)
     }
   })
 
@@ -1178,6 +1271,7 @@ function finishOnboarding(): void {
   createMainWindow()
 }
 
+/** 创建主窗口：无边框/预加载脚本/窗口状态恢复，并挂载加载失败处理与关闭拦截。 */
 function createMainWindow(): void {
   const settings = getSettings()
 
@@ -1211,7 +1305,7 @@ function createMainWindow(): void {
        *     · 一次内容编辑冒烟从 10s 变成 229s。
        *   真机用户看不见窗口时省电是好事，只有隐藏实例需要「照常跑」。
        */
-      backgroundThrottling: !(HIDDEN_MODE && !CAPTURE_MODE)
+      backgroundThrottling: !(HIDDEN_MODE && !BACKGROUND_START && !CAPTURE_MODE)
     }
   })
 
@@ -1263,6 +1357,14 @@ function createMainWindow(): void {
   mainWindow.on('resize', () => logBounds('resize'))
   mainWindow.on('maximize', () => logBounds('maximize'))
   mainWindow.on('unmaximize', () => logBounds('unmaximize'))
+
+  /* 全屏状态变化（放映模式 / 阅读模式 / F11）通知渲染层，便于同步沉浸式界面 */
+  mainWindow.on('enter-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('win:fullscreen-changed', true)
+  })
+  mainWindow.on('leave-full-screen', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('win:fullscreen-changed', false)
+  })
 
   mainWindow.on('closed', () => {
     console.log('[pdf] 主窗口已关闭')
@@ -1414,7 +1516,13 @@ function createMainWindow(): void {
    *
    * 正常启动不会带这个参数，因此正式使用时不暴露任何内部对象。
    */
-  const query = process.argv.includes('--test-hooks') ? '?test-hooks=1' : ''
+  const searchParts: string[] = []
+  if (process.argv.includes('--test-hooks')) searchParts.push('test-hooks=1')
+  if (DETACHED_WINDOW && DETACHED_FILE) {
+    searchParts.push(`open=${encodeURIComponent(DETACHED_FILE)}`)
+    searchParts.push(`page=${DETACHED_PAGE}`)
+  }
+  const query = searchParts.length ? `?${searchParts.join('&')}` : ''
 
   if (devUrl) {
     void mainWindow.loadURL(devUrl + query)
@@ -1642,11 +1750,16 @@ function tiffToPng(abs: string): Promise<Buffer | null> {
 const imageInFlight = new Map<string, Promise<string>>()
 let imageChain: Promise<unknown> = Promise.resolve()
 
+/** 计算某张图片对应的缓存 PDF 路径（userData/image-cache/基于路径指纹命名）。 */
 function imageCachePathOf(source: string): string {
   const dir = join(app.getPath('userData'), 'image-cache')
   return join(dir, tempPdfName(source, imageHash8(source)))
 }
 
+/**
+ * 把图片源文件转成可被阅读器直接打开的临时 PDF：
+ * 命中缓存直接返回，否则单飞执行转换并写缓存。
+ */
 function imageToPdfFile(source: string): Promise<string> {
   const abs = resolve(source)
   const cached = imageCachePathOf(abs)
@@ -1817,6 +1930,7 @@ async function imageFolderBundle(source: string): Promise<{ path: string; page: 
   pruneImageCache(dir)
   return { path: cached, page }
 }
+/** 图片转 PDF 的实际实现：同一源文件并发调用时复用同一 Promise（单飞）。 */
 async function imageToPdfFileOnce(source: string): Promise<string> {
   const dir = join(app.getPath('userData'), 'image-cache')
   mkdirSync(dir, { recursive: true })
@@ -1941,7 +2055,7 @@ const BLANK_SIZES: Record<string, [number, number]> = {
   Letter: [612, 792]
 }
 
-export interface BlankPdfSpec {
+interface BlankPdfSpec {
   pages: number
   size: 'A4' | 'A3' | 'Letter'
   landscape: boolean
@@ -2102,6 +2216,7 @@ async function deletePage(
   }
 }
 
+/** 在主窗口打开文件：校验路径、处理图片转 PDF/工作副本，并通知渲染层加载。 */
 async function openFileInWindow(filePath: string): Promise<OpenResult> {
   const abs = resolve(filePath)
 
@@ -2184,6 +2299,8 @@ async function openFileInWindow(filePath: string): Promise<OpenResult> {
 function sendOpenToRenderer(abs: string, size: number, title?: string, page?: number): void {
   /* 登记到协议允许集：只有真正打开过的文档才允许经 pdf-file:// 读取 */
   allowDocPath(abs)
+  /* 同步当前文档给插件宿主：插件 command 里的 api.document.getPath() 才能拿到路径 */
+  setCurrentDocument(abs, '')
 
   if (!mainWindow || mainWindow.isDestroyed()) return
   const now = Date.now()
@@ -2387,83 +2504,16 @@ function registerIpcRest(): void {
      * 下载安装包。进度用 send 推给渲染层，避免 IPC invoke 一直挂着。
      * 下载是长任务（约 100 MB），这里不设超时 —— 由用户取消或断网结束。
      */
-    ipcMain.handle('app:update-download', async (event, asset: unknown) => {
-      const item = asset as {
-        name?: string
-        size?: number
-        url?: string
-        sha256?: string
-        token?: string
-        source?: string
-      }
-      if (!item || typeof item.url !== 'string' || typeof item.name !== 'string') {
-        return { ok: false, error: '下载信息不完整' }
-      }
-      const result = await downloadUpdate(
-        {
-          name: item.name,
-          size: Number(item.size ?? 0),
-          url: item.url,
-          sha256: item.sha256,
-          token: item.token,
-          source: item.source as never
-        },
-        (p) => {
-          if (event.sender.isDestroyed()) return
-          event.sender.send('app:update-progress', p)
-        }
-      )
-      console.log(`[update] 下载${result.ok ? '完成' : '失败'}：${result.path ?? result.error}`)
-      return result
+    ipcMain.handle('app:update-download', async () => {
+      /*
+       * 26B1V01 起：更新改为「提示 + 打开官网下载页」，程序不再下载安装包。
+       * 保留通道只为旧渲染层/测试调用时得到明确答复，不发起任何网络请求。
+       */
+      return { ok: false, error: '当前版本不再由程序下载更新，请前往官网下载页手动下载' }
     })
 
-    /**
-     * 打开下载好的安装包（用系统默认方式，装不装由用户决定）。
-     *
-     * ★ 装之前先把用户数据备份一份（v1.0.5.0）：
-     *   设置、阅读位置、最近列表、背景图都在 userData 里，装机/回滚时最容易丢；
-     *   这里在打开安装包之前拷到 `userData/update-backups/<版本>-<时间>/`，
-     *   只保留最近 3 份，避免越攒越多。备份失败不影响安装（只打个日志）。
-     */
-    ipcMain.handle('app:update-install', (_e, path: unknown) => {
-      const target = String(path ?? '')
-      if (!target) return installUpdate(target)
-      try {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-        const version = currentVersion()
-        const dir = join(app.getPath('userData'), 'update-backups')
-        mkdirSync(dir, { recursive: true })
-        const dest = join(dir, `${version}-${stamp}`)
-        mkdirSync(dest, { recursive: true })
-        let copied = 0
-        for (const name of ['settings.json', 'positions.json', 'recent.json']) {
-          const src = join(app.getPath('userData'), name)
-          if (!existsSync(src)) continue
-          copyFileSync(src, join(dest, name))
-          copied += 1
-        }
-        const bgDir = join(app.getPath('userData'), 'backgrounds')
-        if (existsSync(bgDir)) {
-          cpSync(bgDir, join(dest, 'backgrounds'), { recursive: true })
-        }
-        // 只留最近 3 份
-        const keep = readdirSync(dir)
-          .filter((name) => !name.endsWith('.txt'))
-          .sort()
-          .slice(-3)
-        for (const name of readdirSync(dir)) {
-          if (!keep.includes(name)) rmSync(join(dir, name), { recursive: true, force: true })
-        }
-        writeFileSync(
-          join(dest, 'README.txt'),
-          `升级前自动备份\n版本：${version}\n时间：${new Date().toISOString()}\n内容：${copied} 个 json（设置 / 阅读位置 / 最近列表）\n`,
-          'utf8'
-        )
-        console.log(`[update] 升级前已备份用户数据 → ${dest}（${copied} 个文件）`)
-      } catch (error) {
-        console.warn('[update] 备份用户数据失败（不影响安装）：', error)
-      }
-      return installUpdate(target)
+    ipcMain.handle('app:update-install', async () => {
+      return { ok: false, error: '当前版本不再由程序安装更新，请前往官网下载页手动下载' }
     })
 
     /** 在浏览器里打开 release 页面，供用户自己看说明/手动下载 */
@@ -2512,7 +2562,13 @@ function registerIpcRest(): void {
 setPdfOpenHandler(async (filePath: string) => {
   await openFileInWindow(filePath)
 })
-    loadPlugins()
+  /* 缩略图模式不加载插件宿主：它只需要画一页缩略图，起一堆子进程纯属浪费；
+     普通模式延后 900ms 再加载，先让主窗口完成首帧绘制。 */
+  if (!THUMB_MODE && !DETACHED_WINDOW) {
+    setTimeout(() => {
+      loadPlugins()
+    }, 900)
+  }
 
     /**
      * 标签页切换时同步窗口标题。
@@ -2531,6 +2587,8 @@ setPdfOpenHandler(async (filePath: string) => {
           ? (workCopyTitle(resolve(filePath)) ?? basename(filePath))
           : ''
       mainWindow.setTitle(name ? `${name} - 秋夕-PDF阅读器` : '秋夕-PDF阅读器')
+      /* 切换标签/换文档时同步当前文档路径给插件宿主 */
+      setCurrentDocument(typeof filePath === 'string' ? filePath : '', '')
     })
 
     /* ---------- 导出：把批注烘焙成新 PDF ---------- */
@@ -2699,6 +2757,7 @@ setPdfOpenHandler(async (filePath: string) => {
     })
 }
 
+/** 注册前半部分 ipcMain 处理器（文件打开、设置、文档导出/关闭、工作副本等）。 */
 function registerIpc(): void {
   /* 后半段 handler（app:info 起）在 registerIpcRest 里，定义在本函数内部，声明提升可用 */
   registerIpcRest()
@@ -2760,11 +2819,19 @@ function registerIpc(): void {
   async function autoCheckUpdateOnce(): Promise<void> {
     if (autoChecked) return
     autoChecked = true
-    if (getSettings().updateAutoCheck === false) return
+    const before = getSettings()
+    if (before.updateAutoCheck === false) return
+    if (before.updateNotify === 'never') return
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 4000))
     if (!mainWindow || mainWindow.isDestroyed()) return
-    const result = await checkForUpdate(6000, getSettings().updateChannel ?? 'auto')
+    /* 延迟的 4 秒里用户可能刚点了「不再通知 / 七天不提醒 / 跳过」，发送前按最新设置再过滤一次 */
+    const now = getSettings()
+    if (now.updateNotify === 'never') return
+    if (now.updateSnoozeUntil && now.updateSnoozeUntil > Date.now()) return
+    const result = await checkForUpdate(6000, now.updateChannel ?? 'auto')
     if (!result.ok || !result.newer) return
+    if (now.updateSkipVersion && now.updateSkipVersion === result.latest) return
+    if (now.updateSnoozeUntil && now.updateSnoozeUntil > Date.now()) return
     if (!mainWindow || mainWindow.isDestroyed()) return
     mainWindow.webContents.send('app:update-available', result)
   }
@@ -2789,6 +2856,38 @@ function registerIpc(): void {
 
   /** 打开指定路径（最近列表、拖放都会用到） */
   ipcMain.handle('pdf:open-path', (_e, filePath: string) => openFileInWindow(filePath))
+
+  /* ---------- 分屏对比参考窗 ---------- */
+
+  /**
+   * 给右侧参考窗选文件。
+   * 只选、只登记协议权限，不调用 openFileInWindow —— 后者会往主阅读区
+   * 推送 pdf:open 并多开一个标签（从参考窗选文件不该顶掉左边正在看的文档）。
+   */
+  ipcMain.handle('compare:pick', async () => {
+    const picked = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+      title: '选择对比 PDF',
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+      properties: ['openFile']
+    })
+    const chosen = picked.canceled ? '' : picked.filePaths[0] ?? ''
+    if (!chosen) return { ok: false, canceled: true }
+    const abs = resolve(chosen)
+    if (extname(abs).toLowerCase() !== '.pdf' || !existsSync(abs)) {
+      return { ok: false, error: '请选择一份 PDF 文件' }
+    }
+    allowDocPath(abs)
+    return { ok: true, path: abs }
+  })
+
+  /** 登记一份对比文件路径（拖放 / 上次记住的路径），只放行本地存在的 PDF */
+  ipcMain.handle('compare:allow', (_e, filePath: unknown) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) return false
+    const abs = resolve(filePath)
+    if (extname(abs).toLowerCase() !== '.pdf' || !existsSync(abs)) return false
+    allowDocPath(abs)
+    return true
+  })
 
   /*
    * 新建空白 PDF（2026-10-24，用户提的「没法新建空白 pdf」）。
@@ -3009,19 +3108,39 @@ function registerIpc(): void {
 
   /* ---------- 窗口控制（自绘标题栏需要） ---------- */
 
-  ipcMain.handle('win:minimize', () => mainWindow?.minimize())
-  ipcMain.handle('win:toggle-maximize', () => {
-    if (!mainWindow) return false
-    if (mainWindow.isMaximized()) mainWindow.unmaximize()
-    else mainWindow.maximize()
-    return mainWindow.isMaximized()
+  /** 取发起 IPC 的窗口（多窗口时按发送者定位，单窗口时回落到主窗口） */
+  const senderWindow = (event: { sender: Electron.WebContents }): BrowserWindow | null =>
+    BrowserWindow.fromWebContents(event.sender) ?? mainWindow
+
+  ipcMain.handle('win:minimize', (event) => senderWindow(event)?.minimize())
+  ipcMain.handle('win:toggle-maximize', (event) => {
+    const win = senderWindow(event)
+    if (!win) return false
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+    return win.isMaximized()
   })
-  ipcMain.handle('win:close', () => {
+  ipcMain.handle('win:close', (event) => {
     // 诊断：确认「窗口自己关闭」是否来自渲染层的关闭按钮调用
     console.log('[pdf] 收到 win:close 请求（渲染层标题栏关闭按钮）')
-    mainWindow?.close()
+    senderWindow(event)?.close()
   })
-  ipcMain.handle('win:is-maximized', () => mainWindow?.isMaximized() ?? false)
+  ipcMain.handle('win:is-maximized', (event) => senderWindow(event)?.isMaximized() ?? false)
+  ipcMain.handle('win:set-fullscreen', (event, on: unknown) => {
+    const win = senderWindow(event)
+    if (!win || win.isDestroyed()) return false
+    const next = Boolean(on)
+    if (win.isFullScreen() !== next) win.setFullScreen(next)
+    return win.isFullScreen()
+  })
+  ipcMain.handle('win:toggle-fullscreen', (event) => {
+    const win = senderWindow(event)
+    if (!win || win.isDestroyed()) return false
+    const next = !win.isFullScreen()
+    win.setFullScreen(next)
+    return next
+  })
+  ipcMain.handle('win:is-fullscreen', (event) => senderWindow(event)?.isFullScreen() ?? false)
 
 
   /* ---------- 关闭请求（有未保存编辑时先问渲染层） ---------- */
@@ -3224,30 +3343,15 @@ ipcMain.handle('app:update-dirty', (_e, dirty: unknown) => {
   hasUnsavedWork = Boolean(dirty)
   return true
 })
-/* 安装包只允许落在 userData/updates 下（updater 的下载目录） */
-function isStagedInstallerPath(target: string): boolean {
-  try {
-    if (!target.toLowerCase().endsWith('.exe')) return false
-    const dir = resolve(join(app.getPath('userData'), 'updates'))
-    const full = resolve(target)
-    return full === dir || full.startsWith(dir + sep)
-  } catch {
-    return false
-  }
-}
-
+/* 更新改为官网手动下载（26B1V01）；旧的「退出时静默安装」通道已停用 */
 ipcMain.handle('app:update-stage', (_e, path: unknown) => {
   /*
    * ★ 安全审计 P0：原先只校验 .exe 后缀，渲染层可让任意程序在退出时被 /S 静默安装。
    *   现在只接受 userData/updates 内的文件；before-quit 执行前再校验一次。
    */
-  const target = String(path ?? '')
-  if (!isStagedInstallerPath(target)) {
-    crashLog('update-stage-rejected', '路径不在 updates 目录内')
-    return { ok: false, error: '安装包路径不合法' }
-  }
-  stagedInstaller = target
-  return { ok: true }
+  void path
+  /* 26B1V01 起不再支持退出时静默安装：更新一律走官网手动下载安装 */
+  return { ok: false, error: '当前版本不再由程序安装更新，请前往官网下载页手动下载' }
 })
 /**
  * 打开网址（PDF 里的外部链接）。
@@ -3258,6 +3362,37 @@ ipcMain.handle('app:update-stage', (_e, path: unknown) => {
  */
 ipcMain.handle('app:orphan-uninstall-list', () => listOrphanUninstallEntries())
 ipcMain.handle('app:orphan-uninstall-clean', () => cleanOrphanUninstallEntries())
+/* ---------- 把标签页拆成独立新窗口（26B1V01） ---------- */
+ipcMain.handle('app:detach-window', (_e, filePath: unknown, page: unknown) => {
+  if (typeof filePath !== 'string' || !filePath) return false
+  let abs: string
+  try {
+    abs = resolve(filePath)
+  } catch {
+    return false
+  }
+  if (!existsSync(abs)) return false
+  const pageNo = Math.max(1, Math.round(Number(page) || 1))
+  const args = app.isPackaged
+    ? [abs, DETACHED_FLAG, `--page=${pageNo}`]
+    : [app.getAppPath(), abs, DETACHED_FLAG, `--page=${pageNo}`]
+  for (const flag of ['--no-sandbox', '--test-hooks', '--disable-gpu']) {
+    if (process.argv.includes(flag)) args.push(flag)
+  }
+  try {
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, QX_DETACHED_WINDOW: '1' }
+    })
+    child.unref()
+    return true
+  } catch (error) {
+    crashLog('detach-window-failed', String(error))
+    return false
+  }
+})
+
 ipcMain.handle('app:open-url', async (_e, url: unknown) => {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
     crashLog('open-url-blocked', String(url).slice(0, 120))
@@ -3272,6 +3407,7 @@ ipcMain.handle('app:open-url', async (_e, url: unknown) => {
 })
 
 ipcMain.handle('app:open-default-apps', async () => {
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 支持在系统设置中修改默认应用' }
   try {
     await shell.openExternal('ms-settings:defaultapps')
     return { ok: true }
@@ -3279,4 +3415,5 @@ ipcMain.handle('app:open-default-apps', async () => {
     return { ok: false, error: String(error) }
   }
 })
+}
 }

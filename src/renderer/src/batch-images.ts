@@ -29,12 +29,15 @@ export interface BatchImageOutcome {
   images: number
 }
 
+/** 取路径中的纯文件名（去掉目录与最后一个扩展名）。 */
 function basename(file: string): string {
   const name = file.split(/[\\/]/).pop() ?? file
   return name.replace(/\.[^.]+$/, '')
 }
 
+/** 取路径中的目录部分；没有目录时返回当前目录 '.'。 */
 function dirname(file: string): string {
+  // 同时兼容 Windows 反斜杠与 POSIX 正斜杠
   const index = Math.max(file.lastIndexOf('\\'), file.lastIndexOf('/'))
   return index > 0 ? file.slice(0, index) : '.'
 }
@@ -52,14 +55,17 @@ export async function batchPdfToImages(
   onProgress?: (done: number, total: number, file: string) => void
 ): Promise<BatchImageOutcome> {
   const outcome: BatchImageOutcome = { written: [], failed: [], documents: 0, images: 0 }
+  // png/jpeg 对应落盘扩展名
   const ext = options.format === 'png' ? 'png' : 'jpg'
 
+  // 逐份处理：单份失败只记入 failed，不中断其余文档
   for (let index = 0; index < files.length; index += 1) {
     const file = files[index]
     const base = basename(file)
     let doc = null
     try {
       doc = await openPdfForTools(file)
+      // 夹紧 DPI 到 [72, 300]，避免异常值产生超大位图或糊图
       const pages = await renderPdfPages(doc, {
         dpi: Math.min(300, Math.max(72, options.dpi)),
         format: options.format,
@@ -67,10 +73,12 @@ export async function batchPdfToImages(
       })
       if (pages.length === 0) throw new Error('没有可导出的页面')
 
+      // 每份 PDF 独立子目录，防止多文档同名页互相覆盖
       const outputDir = options.outputRoot
         ? `${options.outputRoot}\\${base}`
         : `${dirname(file)}\\${base}-图片`
 
+      // 把全部页面位图一次性交给主进程写盘
       const result = await window.pdfApp.tools.saveImages({
         singleFile: false,
         outputDir,
@@ -92,6 +100,7 @@ export async function batchPdfToImages(
     } catch (cause) {
       outcome.failed.push(`${base}：${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {
+      // 释放 pdf.js 文档资源；无论成功失败都推进进度
       if (doc) void doc.destroy()
       onProgress?.(index + 1, files.length, file)
     }

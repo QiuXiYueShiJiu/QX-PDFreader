@@ -20,10 +20,12 @@
  *   鼠标穿过去照样能滚页面（`pointer-events: none` 的外壳 + 条身自己接管点击）。
  */
 
+import { useEffect, useState } from 'react'
 import { Eraser, Hand, Pencil } from 'lucide-react'
 import { useViewer } from '../store'
 import { PEN_COLORS } from './pen-colors'
 import { SlideToClear } from './SlideToClear'
+import { getEditBarRenderer, subscribeEditBar } from './edit/ContentEditBridge'
 
 /** 橡皮大小范围（与 store 的 setEraserSize 保持一致） */
 const ERASER_MIN = 3
@@ -39,6 +41,11 @@ const WIDTH_MIN = 1
 const WIDTH_MAX = 16
 const WIDTH_STEP = 0.5
 
+/**
+ * 底部悬浮画笔条根组件。
+ * 包含漫游/画笔/橡皮切换、六色调色盘、粗细（或橡皮大小）滑块与滑动清屏；
+ * 任一设置面板打开时通过 data-hidden 隐藏，避免遮挡面板内容。
+ */
 export function BottomDock(): JSX.Element {
   const drawMode = useViewer((s) => s.drawMode)
   const drawColor = useViewer((s) => s.drawColor)
@@ -68,10 +75,22 @@ export function BottomDock(): JSX.Element {
     (s) => s.showSettings || s.showTools || s.showPluginStore || s.showThemeStore || s.showImageTools
   )
 
+  /** 正在编辑（选择/文字/图片/涂白/图形）时的选项条：与底栏同处一屏底部，不再出现在顶部功能区 */
+  const [editBarVersion, setEditBarVersion] = useState(0)
+  useEffect(() => subscribeEditBar(setEditBarVersion), [])
+  const editBar = getEditBarRenderer()?.() ?? null
+  void editBarVersion
+
   /** 漫游态：没有画笔、没有橡皮、也没选编辑工具 */
   const roaming = editTool === 'none' && !drawMode && !eraserMode
 
   return (
+    <>
+      {editBar ? (
+        <div className="dock-editbar" data-dock-editbar="1" data-hidden={panelOpen ? '1' : '0'}>
+          {editBar}
+        </div>
+      ) : null}
     <aside
       className="dock"
       data-dock="1"
@@ -215,5 +234,6 @@ export function BottomDock(): JSX.Element {
         />
       </div>
     </aside>
+    </>
   )
 }

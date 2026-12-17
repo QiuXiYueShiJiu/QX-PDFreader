@@ -15,10 +15,16 @@
 import { useEffect, useState } from 'react'
 import { Minus, Square, X, Copy } from 'lucide-react'
 
-export function TitleBar({ subtitle }: { subtitle?: string }): JSX.Element {
+/**
+ * 自绘窗口标题栏：品牌图标/名称/可选副标题 + 最小化/最大化/关闭按钮。
+ * maximized 仅用于切换最大化/还原图标，状态随窗口 resize 同步刷新。
+ * dirty 为 true 时在副标题（文件名）后追加「 *」提示有未导出的编辑。
+ */
+export function TitleBar({ subtitle, dirty }: { subtitle?: string; dirty?: boolean }): JSX.Element {
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
+    // 初始查询一次最大化状态
     void window.pdfApp.win.isMaximized().then(setMaximized)
 
     // 双击标题栏切换最大化是通用直觉，这里同步状态
@@ -36,7 +42,12 @@ export function TitleBar({ subtitle }: { subtitle?: string }): JSX.Element {
           PDF
         </span>
         <span className="titlebar__name">秋夕-PDF阅读器</span>
-        {subtitle ? <span className="titlebar__subtitle">{subtitle}</span> : null}
+        {subtitle ? (
+          <span className="titlebar__subtitle" data-title-dirty={dirty ? '1' : '0'}>
+            {subtitle}
+            {dirty ? ' *' : ''}
+          </span>
+        ) : null}
       </div>
 
       <div className="titlebar__controls">

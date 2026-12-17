@@ -23,6 +23,11 @@
 import { useCallback, useRef, useState } from 'react'
 import { ChevronsRight, Trash2 } from 'lucide-react'
 
+/**
+ * 弹簧式滑动清屏控件。
+ * 指针模式：按住圆钮拖到接近末端（≥92%）松手触发 onConfirm，否则回弹。
+ * 键盘模式：Enter/→ 每次推进 25%，推进到 100% 触发；Esc/← 回退到 0。
+ */
 export function SlideToClear({
   label,
   onConfirm,
@@ -43,6 +48,7 @@ export function SlideToClear({
     setProgress(0)
   }, [])
 
+  /** 指针按下：捕获指针并进入拖动状态。 */
   const handleDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (disabled) return
     e.preventDefault()
@@ -50,6 +56,7 @@ export function SlideToClear({
     setDragging(true)
   }
 
+  /** 指针移动：按轨道宽度把指针位置换算成 0~1 进度。 */
   const handleMove = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (!dragging || disabled) return
     const track = trackRef.current
@@ -89,6 +96,7 @@ export function SlideToClear({
     }
   }
 
+  /** 指针松开：进度达标则确认清屏，无论如何都回弹归零。 */
   const handleUp = (): void => {
     if (!dragging) return
 

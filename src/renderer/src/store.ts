@@ -269,6 +269,12 @@ interface ViewerState {
 
   /* ---------- 界面 ---------- */
   settings: ReaderSettings
+  /**
+   * 设置是否已从主进程读回。
+   * 首帧时 settings 还是 DEFAULT_SETTINGS（onboarded/tourSeen/disclaimerHidden 都是默认值），
+   * 一次性提示必须等它为 true 后再决定显隐，否则「勾过不再显示」的提示会先闪一下再消失。
+   */
+  settingsReady: boolean
   recent: RecentFile[]
   showSidebar: boolean
   showRightPanel: boolean
@@ -293,6 +299,13 @@ interface ViewerState {
   showPluginStore: boolean
   /** 图片工具浮层（2026-10-28 起入口在上栏「工具」选项卡，不再是右侧悬浮按钮） */
   showImageTools: boolean
+  /**
+   * 沉浸模式（26B1V01）：
+   *   none         普通窗口
+   *   reading      窗口内全屏：隐藏标题栏/标签栏/功能区/侧栏/状态栏，只留正文
+   *   presentation 放映：系统全屏 + 仅保留下方批注工具栏（BottomDock）
+   */
+  immersive: 'none' | 'reading' | 'presentation'
   /** 主题商店清单（配色包），null 表示还没拉过 */
   marketItems: MarketItem[] | null
   marketError: string
@@ -504,6 +517,16 @@ interface ViewerState {
   /** 打开 / 关闭插件商店（右栏入口） */
   setShowPluginStore: (v: boolean) => void
   setShowImageTools: (v: boolean) => void
+  /** 进入指定沉浸模式（放映会同时切系统全屏） */
+  enterImmersive: (mode: 'reading' | 'presentation') => void
+  /** 退出沉浸模式 / 放映全屏 */
+  exitImmersive: () => void
+  /** 切换沉浸模式（已在该模式则退出） */
+  toggleImmersive: (mode: 'reading' | 'presentation') => void
+  /** 拖动标签排序：把 fromId 移到 toId 的位置 */
+  moveTab: (fromId: string, toId: string) => void
+  /** 把标签页拆出到独立新窗口（新进程同配置打开同一文件） */
+  detachTab: (id: string) => Promise<void>
   /** 重新扫描已安装插件 + 取命令表 */
   loadPlugins: () => Promise<void>
   /** 执行一条插件命令（失败时主进程已弹过「禁用 / 重试」） */
@@ -713,6 +736,7 @@ const scheduleAnnoSave = (filePath: string, list: Annotation[]): void => {
   }, 600)
 }
 
+/** 全局阅读器状态与动作（zustand store），组件通过 selector 订阅所需片段。 */
 export const useViewer = create<ViewerState>((set, get) => ({
   filePath: '',
   fileName: '',
@@ -732,6 +756,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
   error: null,
 
   settings: DEFAULT_SETTINGS,
+  settingsReady: false,
   recent: [],
   showSidebar: DEFAULT_SETTINGS.showSidebar,
   showRightPanel: DEFAULT_SETTINGS.showRightPanel,
@@ -740,6 +765,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
   showThemeStore: false,
   showPluginStore: false,
   showImageTools: false,
+  immersive: 'none' as const,
   marketItems: null,
   marketError: '',
   installedPlugins: [],
@@ -797,6 +823,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
       const recent = await window.pdfApp.recent.list()
       set({
         settings,
+        settingsReady: true,
         recent,
         showSidebar: settings.showSidebar,
         showRightPanel: settings.showRightPanel,
@@ -807,6 +834,8 @@ export const useViewer = create<ViewerState>((set, get) => ({
       if (packSwitchPatch) void get().patchSettings(packSwitchPatch)
     } catch (error) {
       console.error('[viewer] 初始化失败：', error)
+      /* 读设置失败也要放行一次性提示，否则界面永远停在「等设置」的状态 */
+      set({ settingsReady: true })
     }
   },
 
@@ -1174,6 +1203,60 @@ export const useViewer = create<ViewerState>((set, get) => ({
         ? { showImageTools: true, showSettings: false, showTools: false, showThemeStore: false, showPluginStore: false }
         : { showImageTools: false }
     ),
+
+  /* ---------- 沉浸模式 / 标签排序 / 拆窗 ---------- */
+
+  enterImmersive: (mode) => {
+    set({
+      immersive: mode,
+      showSettings: false,
+      showTools: false,
+      showThemeStore: false,
+      showPluginStore: false,
+      showImageTools: false
+    })
+    /* 放映走系统全屏；阅读只在窗口内隐藏界面元素 */
+    void window.pdfApp.win.setFullscreen(mode === 'presentation')
+  },
+
+  exitImmersive: () => {
+    const cur = get().immersive
+    if (cur === 'none') return
+    set({ immersive: 'none' })
+    if (cur === 'presentation') void window.pdfApp.win.setFullscreen(false)
+  },
+
+  toggleImmersive: (mode) => {
+    if (get().immersive === mode) get().exitImmersive()
+    else get().enterImmersive(mode)
+  },
+
+  moveTab: (fromId, toId) => {
+    const tabs = get().tabs
+    const from = tabs.findIndex((t) => t.id === fromId)
+    const to = tabs.findIndex((t) => t.id === toId)
+    if (from < 0 || to < 0 || from === to) return
+    const next = [...tabs]
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    set({ tabs: next })
+  },
+
+  detachTab: async (id) => {
+    const state = get()
+    const tab = state.tabs.find((t) => t.id === id)
+    if (!tab) return
+    if (tab.exportDirty) {
+      state.showToast('这个标签有未导出的编辑：先导出 PDF 再拆到新窗口', 3200)
+      return
+    }
+    const ok = await window.pdfApp.app.detachWindow(tab.path, tab.page)
+    if (!ok) {
+      state.showToast('新窗口打开失败', 2600)
+      return
+    }
+    get().closeTab(id)
+  },
 
   /* ---------- 插件 ---------- */
 
@@ -1805,9 +1888,15 @@ function hexToRgbTriple(hex: string): string | null {
  */
 let appliedPackId: string | null = null
 
+/**
+ * 把设置应用到文档根元素：写入 data-theme / data-layout、基准字号与各 CSS 变量。
+ * 返回实际生效的设置（含被过滤/夹紧后的值），供调用方回写 settings。
+ */
 function applyTheme(settings: ReaderSettings): Partial<ReaderSettings> | null {
   const root = document.documentElement
   root.dataset.theme = settings.theme
+  /* 低配置模式：关闭动画/模糊/毛玻璃（见 immersive.css） */
+  root.dataset.perf = settings.performanceMode ? 'low' : 'normal'
   /* 2026-10-24：布局（office = Office 2019 风格的功能区）与配色解耦，各自独立切换 */
   root.dataset.layout = settings.themeLayout
   // 基准字号 13px，uiScale 1.15 → 约 15px
@@ -1952,6 +2041,7 @@ function applyTheme(settings: ReaderSettings): Partial<ReaderSettings> | null {
   if (image) {
     const encoded = image
       .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
       .split('/')
       .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
       .join('/')

@@ -42,6 +42,7 @@ import { describeInfo, fileName, SourcePicker, Switch, runTask, type TaskApi } f
  * 页眉页脚 / 页码
  * ============================================================ */
 
+/** 常用页眉页脚模板：点击后一键填充左右中三个位置 */
 const HEADER_FOOTER_PRESETS: ReadonlyArray<{
   label: string
   header?: { left?: string; center?: string; right?: string }
@@ -62,6 +63,10 @@ const HEADER_FOOTER_PRESETS: ReadonlyArray<{
   }
 ]
 
+/**
+ * 页眉页脚与页码分区：把六个位置（页眉/页脚 × 左中右）的文本
+ * 以支持变量（{page}/{total}/{date}/{time}/{title}）的方式写入每页。
+ */
 export function HeaderFooterSection({
   task,
   currentDoc
@@ -69,25 +74,30 @@ export function HeaderFooterSection({
   task: TaskApi
   currentDoc: string
 }): JSX.Element {
+  // 源文件与六个位置的文本（空串表示该位置不写入）
   const [source, setSource] = useState(currentDoc)
   const [header, setHeader] = useState({ left: '', center: '', right: '' })
   const [footer, setFooter] = useState({ left: '', center: '', right: '' })
+  // 排版参数与页码控制
   const [fontSize, setFontSize] = useState(9)
   const [margin, setMargin] = useState(24)
   const [color, setColor] = useState('#666666')
   const [skipFirst, setSkipFirst] = useState(false)
   const [startNumber, setStartNumber] = useState(1)
+  // {title} 变量的替换值；空串由主进程取文档标题
   const [title, setTitle] = useState('')
 
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 套用预设模板：先清空再覆盖模板里给出的位置。 */
   const applyPreset = (preset: (typeof HEADER_FOOTER_PRESETS)[number]): void => {
     setHeader({ left: '', center: '', right: '', ...(preset.header ?? {}) })
     setFooter({ left: '', center: '', right: '', ...(preset.footer ?? {}) })
   }
 
+  /** 提交给主进程写入页眉页脚并另存。 */
   const start = (): void => {
     void runTask(
       task,
@@ -116,6 +126,7 @@ export function HeaderFooterSection({
     )
   }
 
+  /** 渲染页眉或页脚一侧的左/中/右三个输入框。 */
   const sideFields = (
     side: { left: string; center: string; right: string },
     setSide: (value: { left: string; center: string; right: string }) => void,
@@ -269,6 +280,7 @@ export function HeaderFooterSection({
  * 贝茨编号
  * ============================================================ */
 
+/** 贝茨编号可选位置（value 与主进程约定，label 为界面中文） */
 const BATES_POSITIONS = [
   ['bottom-right', '右下'],
   ['bottom-center', '底部居中'],
@@ -278,6 +290,7 @@ const BATES_POSITIONS = [
   ['top-left', '左上']
 ] as const
 
+/** 贝茨编号分区：为每页盖「前缀 + 定长递增数字 + 后缀」的连续编号。 */
 export function BatesSection({
   task,
   currentDoc
@@ -286,6 +299,7 @@ export function BatesSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 编号格式：前缀、后缀、起始号、补零位数、字号、边距、放置位置
   const [prefix, setPrefix] = useState('')
   const [suffix, setSuffix] = useState('')
   const [start, setStart] = useState(1)
@@ -298,6 +312,7 @@ export function BatesSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 实时预览第一页的编号样式（补零到 digits 位）
   const preview = `${prefix}${String(start).padStart(digits, '0')}${suffix}`
 
   return (
@@ -448,6 +463,7 @@ export function BatesSection({
  * 元数据
  * ============================================================ */
 
+/** 文档属性分区：读取/编辑 Title、Author、Subject、Keywords、Creator 并另存副本。 */
 export function MetadataSection({
   task,
   currentDoc
@@ -456,6 +472,7 @@ export function MetadataSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 当前表单里的元数据；producer 只读展示（由创建工具写入）
   const [meta, setMeta] = useState<PdfMetadata & { producer: string }>({
     title: '',
     author: '',
@@ -466,6 +483,7 @@ export function MetadataSection({
   })
   const [loading, setLoading] = useState(false)
 
+  /** 用 pdf.js 读取源文档元数据并回填表单。 */
   const load = useCallback(async (filePath: string): Promise<void> => {
     if (!filePath) return
     setLoading(true)
@@ -485,10 +503,12 @@ export function MetadataSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件变化时自动读取元数据
   useEffect(() => {
     if (source) void load(source)
   }, [source, load])
 
+  /** 生成单个元数据输入框。 */
   const field = (
     key: 'title' | 'author' | 'subject' | 'keywords' | 'creator',
     label: string,
@@ -575,6 +595,7 @@ export function MetadataSection({
  * 书签
  * ============================================================ */
 
+/** 书签编辑用的树节点：带本地 id，便于 React key 与树操作。 */
 interface EditNode {
   id: string
   title: string
@@ -583,6 +604,7 @@ interface EditNode {
 }
 
 let bookmarkNodeSeq = 0
+/** pdf.js 书签树 → 可编辑树（补齐本地 id）。 */
 function toEditNodes(nodes: PdfOutlineNode[]): EditNode[] {
   return nodes.map((node) => ({
     id: `bm-${(bookmarkNodeSeq += 1)}`,
@@ -592,6 +614,7 @@ function toEditNodes(nodes: PdfOutlineNode[]): EditNode[] {
   }))
 }
 
+/** 可编辑树 → 提交给主进程的纯数据树（去掉本地 id）。 */
 function toOutlineNodes(nodes: EditNode[]): PdfOutlineNode[] {
   return nodes.map((node) => ({
     title: node.title,
@@ -600,6 +623,11 @@ function toOutlineNodes(nodes: EditNode[]): PdfOutlineNode[] {
   }))
 }
 
+/**
+ * 书签（文档目录）编辑分区。
+ * 读取原书签 → 在树形输入框里改标题/页码/增删子项 → 保存时整棵重建。
+ * 树操作采用「路径数组 + JSON 深拷贝」，逻辑简单不易出错。
+ */
 export function BookmarksSection({
   task,
   currentDoc
@@ -611,9 +639,11 @@ export function BookmarksSection({
   const [nodes, setNodes] = useState<EditNode[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 当前查看页：新增书签默认指向这一页
   const currentPage = useViewer((s) => s.page)
   const pageCount = useViewer((s) => s.pageCount)
 
+  /** 打开源文档读取现有书签树。 */
   const load = useCallback(async (filePath: string): Promise<void> => {
     if (!filePath) return
     setLoading(true)
@@ -634,12 +664,15 @@ export function BookmarksSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件变化时重新载入书签
   useEffect(() => {
     if (source) void load(source)
   }, [source, load])
 
   /* 树操作：路径数组定位，递归替换/删除/插入 */
+  /** 修改路径末端的节点字段。 */
   const updateAt = (path: number[], patch: Partial<EditNode>): void => {
+    // 深拷贝整棵树，保证 React 能感知变化（结构与节点数都很小）
     const clone = JSON.parse(JSON.stringify(nodes)) as EditNode[]
     let level = clone
     for (let i = 0; i < path.length - 1; i += 1) level = level[path[i]].children
@@ -647,6 +680,7 @@ export function BookmarksSection({
     setNodes(clone)
   }
 
+  /** 从树中移除路径末端节点（连同其子树）。 */
   const removeAt = (path: number[]): void => {
     const clone = JSON.parse(JSON.stringify(nodes)) as EditNode[]
     let level = clone
@@ -655,6 +689,7 @@ export function BookmarksSection({
     setNodes(clone)
   }
 
+  /** 在路径节点下追加一个子书签（默认指向当前页）。 */
   const addChildAt = (path: number[]): void => {
     const clone = JSON.parse(JSON.stringify(nodes)) as EditNode[]
     let level = clone
@@ -668,6 +703,7 @@ export function BookmarksSection({
     setNodes(clone)
   }
 
+  /** 递归渲染书签行：depth 控制左侧缩进。 */
   const renderRows = (level: EditNode[], path: number[], depth: number): JSX.Element[] =>
     level.flatMap((node, index) => {
       const here = [...path, index]
@@ -799,6 +835,10 @@ export function BookmarksSection({
  * 附件
  * ============================================================ */
 
+/**
+ * 附件分区：查看/导出 PDF 内嵌附件（EmbeddedFiles），或把本地文件附加进 PDF。
+ * 附件读写全部由主进程完成，这里只负责列表展示与文件选择。
+ */
 export function AttachmentsSection({
   task,
   currentDoc
@@ -807,10 +847,13 @@ export function AttachmentsSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 当前 PDF 里已有的附件列表
   const [list, setList] = useState<AttachmentInfo[]>([])
   const [loading, setLoading] = useState(false)
+  // 待附加到 PDF 的本地文件列表
   const [files, setFiles] = useState<string[]>([])
 
+  /** 向主进程查询当前 PDF 的附件清单。 */
   const load = useCallback(
     async (filePath: string): Promise<void> => {
       if (!filePath) return
@@ -832,10 +875,12 @@ export function AttachmentsSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件变化时刷新附件列表
   useEffect(() => {
     if (source) void load(source)
   }, [source, load])
 
+  /** 选择要附加的本地文件并去重合并。 */
   const addFiles = async (): Promise<void> => {
     const picked = await window.pdfApp.advanced.pickFiles()
     if (picked.length === 0) return
@@ -972,6 +1017,19 @@ export function AttachmentsSection({
  * 表单填写
  * ============================================================ */
 
+/** 表单字段在界面中的描述（由主进程 formsQuery 返回） */
+type FormFieldView = {
+  name: string
+  type: string
+  value: string | boolean | string[]
+  options?: string[]
+  readonly?: boolean
+}
+
+/**
+ * 表单填写分区：读取 AcroForm 字段并按类型渲染输入控件，
+ * 提交 values 给主进程写入；可选 flatten 把填写结果烘焙进页面。
+ */
 export function FormsSection({
   task,
   currentDoc
@@ -980,14 +1038,15 @@ export function FormsSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
-  const [fields, setFields] = useState<
-    Array<{ name: string; type: string; value: string | boolean | string[]; options?: string[]; readonly?: boolean }>
-  >([])
+  const [fields, setFields] = useState<FormFieldView[]>([])
+  // 文档是否存在表单字段
   const [hasForm, setHasForm] = useState(false)
   const [loading, setLoading] = useState(false)
+  // 是否在保存时扁平化表单（不可逆）
   const [flatten, setFlatten] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  /** 查询源文档的表单字段与当前值。 */
   const load = useCallback(async (filePath: string): Promise<void> => {
     if (!filePath) return
     setLoading(true)
@@ -1011,16 +1070,19 @@ export function FormsSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件变化时重新读取表单
   useEffect(() => {
     if (source) void load(source)
   }, [source, load])
 
+  /** 按字段名更新本地表单值。 */
   const setValue = (name: string, value: string | boolean | string[]): void => {
     setFields(
       fields.map((field) => (field.name === name ? { ...field, value } : field))
     )
   }
 
+  /** 收集所有字段当前值并提交主进程写入。 */
   const start = (): void => {
     const values: Record<string, string | boolean | string[]> = {}
     for (const field of fields) values[field.name] = field.value
@@ -1183,6 +1245,7 @@ export function FormsSection({
  * 签名
  * ============================================================ */
 
+/** 签名预设位置（value 对应主进程的预设枚举） */
 const SIGN_POSITIONS = [
   ['right-bottom', '右下角'],
   ['left-bottom', '左下角'],
@@ -1191,6 +1254,10 @@ const SIGN_POSITIONS = [
   ['center', '页面居中']
 ] as const
 
+/**
+ * 签名分区：支持手写画板或导入图片，在目标页上预览放置（可直接点击/拖动），
+ * 最终作为位图盖到指定页并另存，可选附加中文签署日期。
+ */
 export function SignatureSection({
   task,
   currentDoc
@@ -1199,11 +1266,14 @@ export function SignatureSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 签名来源：手写画板 or 图片
   const [mode, setMode] = useState<'draw' | 'image'>('draw')
+  // 目标页、预设位置、签名宽度（pt）、是否附带日期
   const [page, setPage] = useState(1)
   const [position, setPosition] = useState<(typeof SIGN_POSITIONS)[number][0]>('right-bottom')
   const [widthPt, setWidthPt] = useState(160)
   const [withDate, setWithDate] = useState(true)
+  // 图片签名信息：预览 dataURL、原始字节、像素宽高
   const [imageInfo, setImageInfo] = useState<{
     dataUrl: string
     data: ArrayBuffer
@@ -1212,13 +1282,17 @@ export function SignatureSection({
   } | null>(null)
   /* 在页面上手动放置的签名位置（PDF 坐标，左下角原点）；null = 用预设位置 */
   const [placed, setPlaced] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+  // 页面预览图与页面尺寸（pt）
   const [preview, setPreview] = useState('')
   const [pageSize, setPageSize] = useState({ width: 595.28, height: 841.89 })
   const [previewLoading, setPreviewLoading] = useState(false)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  // 预览用 pdf.js 文档缓存
   const docRef = useRef<PDFDocumentProxy | null>(null)
   const docPathRef = useRef('')
+  // 拖动签名时的指针与签名左上角偏移
   const draggingRef = useRef<{ dx: number; dy: number } | null>(null)
+  // 手写画板 canvas 与绘制状态
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const drawingRef = useRef(false)
   const pageCount = useViewer((s) => s.pageCount)
@@ -1228,6 +1302,7 @@ export function SignatureSection({
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 阅读器当前页变化时同步签名目标页
   useEffect(() => {
     setPage((prev) => (prev > 1 ? prev : currentPage || 1))
   }, [currentPage])
@@ -1307,6 +1382,7 @@ export function SignatureSection({
     return 200 / 640
   }
 
+  /** 把签名框夹紧在页面范围内，并保证最小尺寸 30×10pt。 */
   const clampPlaced = (rect: { x: number; y: number; width: number; height: number }) => {
     const width = Math.min(Math.max(30, rect.width), pageSize.width)
     const height = Math.min(Math.max(10, rect.height), pageSize.height)
@@ -1318,6 +1394,7 @@ export function SignatureSection({
     }
   }
 
+  /** 舞台指针坐标 → 页面坐标（左上角原点，单位 pt）。 */
   const toPdfPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const stage = stageRef.current
     if (!stage) return null
@@ -1334,6 +1411,7 @@ export function SignatureSection({
    *   到真正签名时再换算成 PDF 左下角原点。这样交互逻辑不用来回换轴，
    *   只有 sign() 调用处做一次换算（见 start 里）。
    */
+  /** 点击舞台：签名居中放到点击处；点中已有签名则进入拖动；未放下则新放置。 */
   const onStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (task.busy) return
     const point = toPdfPoint(event.clientX, event.clientY)
@@ -1406,6 +1484,7 @@ export function SignatureSection({
     }
   }
 
+  /** 手写画板：按下开始新一笔，并捕获指针保证移出画布也能继续画。 */
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
     if (task.busy) return
     const ctx = event.currentTarget.getContext('2d')
@@ -1417,6 +1496,7 @@ export function SignatureSection({
     ctx.moveTo(point.x, point.y)
   }
 
+  /** 手写画板：按住移动时连线绘制。 */
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
     if (!drawingRef.current || task.busy) return
     const ctx = event.currentTarget.getContext('2d')
@@ -1426,10 +1506,12 @@ export function SignatureSection({
     ctx.stroke()
   }
 
+  /** 手写画板：结束当前笔画。 */
   const onPointerUp = (): void => {
     drawingRef.current = false
   }
 
+  /** 清空手写画板。 */
   const clearPad = (): void => {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
@@ -1461,6 +1543,7 @@ export function SignatureSection({
     return { dataUrl, data: bytes.buffer, width: canvas.width, height: canvas.height }
   }
 
+  /** 通过隐藏的 file input 选择签名图片，并读成 dataURL + 字节。 */
   const pickImage = (): void => {
     const input = document.createElement('input')
     input.type = 'file'
@@ -1472,6 +1555,7 @@ export function SignatureSection({
       reader.onload = () => {
         const dataUrl = String(reader.result)
         const img = new Image()
+        // 等图片解码后再记录原始宽高（用于保持签名宽高比）
         img.onload = () => {
           const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
           const binary = atob(base64)
@@ -1486,11 +1570,18 @@ export function SignatureSection({
     input.click()
   }
 
+  /**
+   * 执行签名：
+   *  1) 取签名位图（手写画板导出 PNG 或已选图片）；
+   *  2) 计算在目标页上的放置矩形（手动放置优先，否则按预设位置）；
+   *  3) 调主进程把图片盖到该页并另存，可选附加中文签署日期。
+   */
   const start = async (): Promise<void> => {
     if (!source) {
       task.setFeedback({ kind: 'error', text: '请先选择要签名的 PDF' })
       return
     }
+    // 按当前模式获取签名位图
     const captured = mode === 'image' ? imageInfo : capturePad()
     if (!captured) {
       task.setFeedback({
@@ -1509,9 +1600,11 @@ export function SignatureSection({
       const pageWidth = viewport.width
       const pageHeight = viewport.height
 
+      // 默认放在右下角，宽 160pt（可在界面调整），高度按签名图片比例
       const ratio = captured.height / captured.width
       let width = Math.min(Math.max(40, widthPt), pageWidth * 0.8)
       let height = width * ratio
+      // 距页边 36pt（半英寸）
       const margin = 36
 
       let x = pageWidth - margin - width
@@ -1527,6 +1620,7 @@ export function SignatureSection({
         x = Math.min(Math.max(0, placed.x), pageWidth - width)
         y = Math.min(Math.max(0, pageHeight - placed.y - height), pageHeight - height)
       } else {
+        // 预设位置：按九宫格式的五个锚点重新计算 x/y
         if (position === 'left-bottom') x = margin
         if (position === 'right-top') y = pageHeight - margin - height
         if (position === 'left-top') {
@@ -1539,6 +1633,7 @@ export function SignatureSection({
         }
       }
 
+      // 可选的签署日期文本（本地日期，YYYY-MM-DD）
       const now = new Date()
       const dateText = withDate
         ? `签署日期：${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
@@ -1749,6 +1844,7 @@ export function SignatureSection({
  * PDF/A 归档
  * ============================================================ */
 
+/** PDF/A 归档分区：选择 1B/2B/3B 级别后调主进程规范化输出。 */
 export function PdfaSection({
   task,
   currentDoc
@@ -1757,6 +1853,7 @@ export function PdfaSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 目标归档级别：1B 最严格 / 2B 推荐 / 3B 允许附件
   const [conformance, setConformance] = useState<'1B' | '2B' | '3B'>('2B')
 
   useEffect(() => {
@@ -1820,6 +1917,10 @@ export function PdfaSection({
  * 导出（文本 / HTML / Word）
  * ============================================================ */
 
+/**
+ * 导出分区：把 PDF 文本导出为 Word / Excel / 纯文本 / HTML。
+ * Excel 走按版面 x 坐标聚列的表格提取；其余走逐页纯文本提取。
+ */
 export function ExportSection({
   task,
   currentDoc,
@@ -1830,12 +1931,14 @@ export function ExportSection({
   showToast: (text: string, ms?: number) => void
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 导出目标格式
   const [format, setFormat] = useState<'txt' | 'html' | 'docx' | 'xlsx'>('docx')
 
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 提取文本并调用对应主进程导出通道保存。 */
   const start = async (): Promise<void> => {
     if (!source) {
       task.setFeedback({ kind: 'error', text: '请先选择要导出的 PDF' })
@@ -1847,6 +1950,7 @@ export function ExportSection({
     let doc: Awaited<ReturnType<typeof openPdfForTools>> | null = null
     try {
       doc = await openPdfForTools(source)
+      // 默认文件名为源文件名（去扩展名）
       const base = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') ?? '导出'
       let result
 
@@ -1865,6 +1969,7 @@ export function ExportSection({
           pages: tables.map((table) => ({ page: table.page, rows: table.rows }))
         })
       } else {
+        // 其余格式都只需要逐页纯文本
         const pages = await extractTextPages(doc, (done, total) =>
           task.setProgress(Math.round((done / total) * 85))
         )
@@ -1873,6 +1978,7 @@ export function ExportSection({
           task.setBusy('正在生成 Word…')
           result = await window.pdfApp.advanced.exportWord({ sourcePath: source, pages })
         } else if (format === 'html') {
+          // 渲染层直接拼一个自包含的 HTML（转义每个字符避免标签注入）
           const body = pages
             .map(
               (page) =>
@@ -1892,6 +1998,7 @@ export function ExportSection({
             data: new TextEncoder().encode(html).buffer
           })
         } else {
+          // 纯文本：每页前加分隔标题，方便阅读与检索
           const text = pages
             .map((page) => `===== 第 ${page.page} 页 =====\n${page.text}`)
             .join('\n\n')
@@ -1981,6 +2088,7 @@ export function ExportSection({
   )
 }
 
+/** 把文本转义为可安全插入 HTML 的内容（导出 HTML 用）。 */
 function escapeHtml(text: string): string {
   return text
     .replaceAll('&', '&amp;')

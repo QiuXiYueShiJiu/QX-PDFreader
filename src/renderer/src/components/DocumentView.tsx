@@ -71,7 +71,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
  *   因此这里逐段编码时显式放开冒号。
  */
 function toPdfUrl(filePath: string): string {
-  const normalized = filePath.replace(/\\/g, '/')
+  /*
+   * 去掉开头的斜杠再拼到 pdf-file:/// 后面。
+   * POSIX 绝对路径 /home/a.pdf 若原样拼接会得到 pdf-file:////home/a.pdf，
+   * Chromium 会把第一段 home 当成主机名并转成小写（/home 变 /Home 就 404）。
+   */
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '')
   const encoded = normalized
     .split('/')
     .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
@@ -4422,22 +4427,46 @@ export function DocumentView({
    * 而笔迹点存的是**页面**坐标，缩放后两者比例不同 ——
    * 不换算的话放大后会「看着擦一个小点，实际删掉一大片」。
    */
+  /**
+   * 起一次擦除（一个指针一个会话）。
+   *
+   * 多指同时擦：每个会话有自己的页码、半径与抽稀基准，移动事件按
+   * pointerId 过滤；掌心走同一条路径，只是半径按触点尺寸放大。
+   *
+   * 半径为什么要换算：eraserSize 是**屏幕**像素（用户按手指感受调的），
+   * 而笔迹点存的是**页面**坐标，缩放后两者比例不同 ——
+   * 不换算的话放大后会「看着擦一个小点，实际删掉一大片」。
+   */
   const startEraseSession = (
     e: React.PointerEvent<HTMLDivElement>,
     palm: boolean
   ): void => {
-    const pointerId = e.pointerId
-    if (eraseSessionsRef.current.has(pointerId)) return
-
+    if (eraseSessionsRef.current.has(e.pointerId)) return
     const pageEl = (e.target as HTMLElement).closest<HTMLElement>('.pdf-page')
     if (!pageEl) return
-
-    /* 与画笔用**同一套坐标换算**（toPagePoint 从 DOM 实测缩放） */
-    const p = toPagePoint(e.clientX, e.clientY, pageEl)
-    if (!p) return
-
     e.preventDefault()
     e.stopPropagation()
+    beginEraseSession(e.pointerId, e.clientX, e.clientY, pageEl, palm, contactSize(e))
+  }
+
+  /**
+   * 实际建立一个擦除会话（不绑定原始事件类型）。
+   * 供单指橡皮、单掌触点以及「紧凑多指转掌心擦除」共用 —— 后者需要为
+   * 已经按住的其他手指补建会话，手里没有新的 React PointerEvent 可用。
+   */
+  const beginEraseSession = (
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    pageEl: HTMLElement,
+    palm: boolean,
+    contactPx: number
+  ): void => {
+    if (eraseSessionsRef.current.has(pointerId)) return
+
+    /* 与画笔用**同一套坐标换算**（toPagePoint 从 DOM 实测缩放） */
+    const p = toPagePoint(clientX, clientY, pageEl)
+    if (!p) return
 
     /* liveScale 的算法与 toPagePoint 内部完全一致，保证两者同源 */
     const baseWidth = pageSize.scale > 0 ? pageSize.width / pageSize.scale : 0
@@ -4445,15 +4474,17 @@ export function DocumentView({
     const liveScale = baseWidth > 0 && rect.width > 0 ? rect.width / baseWidth : 1
 
     /*
-     * 掌心半径按触点尺寸放大，并夹在 eraserSize（下限）与
-     * PALM_MAX_RADIUS（上限）之间：
+     * 掌心半径按触点尺寸放大，并夹在 max(eraserSize, PALM_MIN_RADIUS)（下限）
+     * 与 PALM_MAX_RADIUS（上限）之间：
      *   手掌盖住的面积本来就大，用一个手指粗细的橡皮去擦，
-     *   用户要来回抹好几次，体验是「擦不动」；
-     *   但也不能无限大，否则一按下去半页笔迹全没了、没法补救。
+     *   用户要来回抹好几次，体验是「擦不动」；但也不能无限大，
+     *   否则一按下去半页笔迹全没了、没法补救。
      */
-    const contact = contactSize(e)
     const screenRadius = palm
-      ? Math.min(PALM_MAX_RADIUS, Math.max(eraserSize, contact * PALM_RADIUS_RATIO))
+      ? Math.min(
+          PALM_MAX_RADIUS,
+          Math.max(eraserSize, PALM_MIN_RADIUS, contactPx * PALM_RADIUS_RATIO)
+        )
       : eraserSize
     const radiusPage = liveScale > 0 ? screenRadius / liveScale : screenRadius
 
@@ -5138,13 +5169,24 @@ interface EraseSession {
  * 当前阈值卡在哪里。之所以要留这个口子：不同一体机面板上报的
  * width/height 差别很大（有的按毫米、有的直接给 1）。
  */
-const PALM_CONTACT_PX = 44
+/*
+ * 掌心擦除的触点尺寸阈值（CSS 像素）。
+ *
+ * 26B1V02：移除了「多指距离较近 → 掌心擦除」的簇判定。
+ *   簇判定会把「两人同时书写 / 双指绘画」误判为擦除，还会取消刚起笔的笔迹，
+ *   破坏性太强。现在只有「单个触点接触面积明显大于手指」才按掌心擦除处理，
+ *   多指一律各自独立成笔（与正常多指书写同一条路径）。
+ */
+const PALM_CONTACT_PX = 30
 
 /** 掌心擦除半径的屏幕像素上限：再大就「一按下去半页笔迹没了」，没法补救 */
 const PALM_MAX_RADIUS = 80
 
 /** 掌心擦除半径 = 触点长边 × 该系数（手掌盖住的面积本来就大） */
-const PALM_RADIUS_RATIO = 0.75
+const PALM_RADIUS_RATIO = 0.85
+
+/** 掌心擦除的最小屏幕半径（像素）：避免驱动触点尺寸只报 1 时擦不动 */
+const PALM_MIN_RADIUS = 28
 
 /** 并行笔迹会话上限（用户指定最多 4 指） */
 const MAX_DRAW_POINTERS = 4
@@ -5225,6 +5267,10 @@ const THUMB_CONCURRENCY = 3
 let thumbRunning = 0
 const thumbWaiters: Array<() => void> = []
 
+/**
+ * 申请一个缩略图渲染并发名额：限制同时在跑的缩略图任务数。
+ * 返回的 release 函数只能释放一次，重复调用安全。
+ */
 function acquireThumbSlot(): Promise<() => void> {
   return new Promise((resolve) => {
     const grant = (): void => {
@@ -5238,7 +5284,12 @@ function acquireThumbSlot(): Promise<() => void> {
         if (next) next()
       })
     }
-    if (thumbRunning < THUMB_CONCURRENCY) grant()
+    /* 低配置模式一次只画 1 张缩略图，避免老旧机器被缩略图占满主线程 */
+    const limit =
+      typeof document !== 'undefined' && document.documentElement.dataset.perf === 'low'
+        ? 1
+        : THUMB_CONCURRENCY
+    if (thumbRunning < limit) grant()
     else thumbWaiters.push(grant)
   })
 }
@@ -5291,7 +5342,8 @@ export function useThumbnail(
 
         const canvas = ref.current
         if (!canvas) return
-        const dpr = window.devicePixelRatio || 1
+        const lowPerf = document.documentElement.dataset.perf === 'low'
+        const dpr = lowPerf ? 1 : Math.min(1.5, window.devicePixelRatio || 1)
         canvas.width = Math.floor(viewport.width * dpr)
         canvas.height = Math.floor(viewport.height * dpr)
         canvas.style.width = `${Math.floor(viewport.width)}px`
@@ -5299,6 +5351,16 @@ export function useThumbnail(
 
         const ctx = canvas.getContext('2d', { alpha: false })
         if (!ctx) return
+        /*
+         * ★ 白底（26B1V01 修复「缩略图预览有问题」）：
+         *   alpha:false 的画布新建时是纯黑，而 PDF 页面本身是透明的，
+         *   不铺白底缩略图就整张发黑/字看不清。
+         */
+        ctx.save()
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.restore()
         task = p.render({
           canvasContext: ctx,
           viewport,

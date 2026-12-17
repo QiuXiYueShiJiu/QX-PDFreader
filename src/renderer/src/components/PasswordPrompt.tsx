@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright 2026 秋夕月拾旧
+
 import { useEffect, useRef, useState } from 'react'
 
 /**
@@ -34,6 +37,7 @@ export function PasswordPrompt({
 
   if (!open) return null
 
+  // 输入框为空或纯空白时不提交，避免把空密码再发给 pdf.js
   const submit = (): void => {
     const text = value.trim()
     if (!text) return

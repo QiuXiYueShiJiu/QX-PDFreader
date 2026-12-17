@@ -17,16 +17,35 @@
 import * as pdfjsLib from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
+// pdfjs 在渲染进程里跑 worker，Vite 以 ?url 形式给出打包后的地址
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 
+/** 缩略图目标宽度（像素）：兼顾 200% 缩放清晰度与缓存体积。 */
 const THUMB_WIDTH = 512
 
+/** 把磁盘路径转成 pdf-file:// URL（缩略图走与应用同一条协议，不能直接传裸路径）。 */
+function toPdfUrl(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '')
+  const encoded = normalized
+    .split('/')
+    .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
+    .join('/')
+  return `pdf-file:///${encoded}`
+}
+
+/**
+ * 渲染 PDF 首页为 PNG dataURL。
+ * 调用方负责把结果落盘或展示；doc 在 finally 中销毁以释放 worker 资源。
+ */
 export async function renderThumbDataUrl(pdfPath: string, width = THUMB_WIDTH): Promise<string> {
-  const task = pdfjsLib.getDocument({ url: pdfPath, verbosity: 0 })
+  // verbosity:0 关闭 pdfjs 的控制台警告
+  const task = pdfjsLib.getDocument({ url: toPdfUrl(pdfPath), verbosity: 0 })
   const doc = await task.promise
   try {
+    // 缩略图固定取第一页
     const page = await doc.getPage(1)
     const base = page.getViewport({ scale: 1 })
+    // 按用户指定的宽度等比缩放，最小比例兜底防止 0 尺寸画布
     const scale = Math.max(0.05, width / base.width)
     const viewport = page.getViewport({ scale })
     const canvas = document.createElement('canvas')
@@ -40,6 +59,7 @@ export async function renderThumbDataUrl(pdfPath: string, width = THUMB_WIDTH): 
     await page.render({ canvasContext: ctx, viewport }).promise
     return canvas.toDataURL('image/png')
   } finally {
+    // 无论成功失败都回收文档，避免重复调用累积资源
     await doc.destroy()
   }
 }

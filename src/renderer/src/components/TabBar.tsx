@@ -13,16 +13,26 @@
  *   这里直接调 app.quitNow()，不再弹一次「确定退出吗」——
  *   关闭前的「有未保存编辑」确认已经走过一遍了。
  */
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { useViewer } from '../store'
 import { guardUnsaved } from '../close-guard'
 
+/**
+ * 多文档标签栏组件。
+ * 支持点击切换、中键/×/Ctrl+W 关闭（关闭前走未保存守卫）、Ctrl+T 打开新文件、
+ * Ctrl+Tab 轮换标签；没有标签时返回 null 不占高度。
+ */
 export function TabBar(): JSX.Element | null {
   const tabs = useViewer((s) => s.tabs)
   const activeTabId = useViewer((s) => s.activeTabId)
   const switchTab = useViewer((s) => s.switchTab)
   const closeTab = useViewer((s) => s.closeTab)
+  /** 正在拖动的标签 id；拖到别的标签上即时排序，拖出标签栏松手则拆成新窗口 */
+  const [dragId, setDragId] = useState<string | null>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  const moveTab = useViewer((s) => s.moveTab)
+  const detachTab = useViewer((s) => s.detachTab)
 
   /** 关标签：先过「未保存」守卫再关；关掉最后一个标签就退出应用 */
   const closeWithGuard = useCallback(
@@ -83,7 +93,7 @@ export function TabBar(): JSX.Element | null {
   if (tabs.length === 0) return null
 
   return (
-    <div className="tabbar" role="tablist" aria-label="已打开的文件" data-tab-count={tabs.length}>
+    <div className="tabbar" role="tablist" aria-label="已打开的文件" data-tab-count={tabs.length} ref={barRef}>
       <div className="tabbar__list">
         {tabs.map((tab) => {
           const active = tab.id === activeTabId
@@ -91,13 +101,41 @@ export function TabBar(): JSX.Element | null {
           return (
             <div
               key={tab.id}
-              className={`tabbar__tab${active ? ' is-active' : ''}`}
+              className={`tabbar__tab${active ? ' is-active' : ''}${dragId === tab.id ? ' is-dragging' : ''}`}
               role="tab"
               aria-selected={active}
-              title={tab.path}
+              title={`${tab.path}\n拖动可排序；拖出标签栏可拆成新窗口`}
               data-tab-id={tab.id}
               data-tab-path={tab.path}
               data-tab-dirty={tab.exportDirty ? '1' : '0'}
+              draggable
+              onDragStart={(e) => {
+                setDragId(tab.id)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', tab.id)
+              }}
+              onDragOver={(e) => {
+                if (!dragId) return
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                if (dragId !== tab.id) moveTab(dragId, tab.id)
+              }}
+              onDrop={(e) => {
+                /* 已在 dragover 实时排序，这里只负责收尾并阻止继续冒泡 */
+                e.preventDefault()
+              }}
+              onDragEnd={(e) => {
+                const id = tab.id
+                setDragId(null)
+                const rect = barRef.current?.getBoundingClientRect()
+                const inside =
+                  !!rect &&
+                  e.clientX >= rect.left &&
+                  e.clientX <= rect.right &&
+                  e.clientY >= rect.top &&
+                  e.clientY <= rect.bottom
+                if (!inside) void detachTab(id)
+              }}
               onClick={() => switchTab(tab.id)}
               // 中键关闭：浏览器用户的老习惯，成本极低
               onAuxClick={(e) => {

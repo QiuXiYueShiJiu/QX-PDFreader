@@ -45,6 +45,7 @@ export interface CompareSummary {
 /** LCS 的 DP 上限（a 行数 × b 行数），超过就走集合差 */
 const LCS_LIMIT = 3_000_000
 
+/** 按比较选项归一化一行文本：忽略空白与大小写开关各自生效。 */
 function normalizeLine(line: string, options: CompareOptions): string {
   let value = line
   if (options.ignoreWhitespace !== false) value = value.replace(/\s+/g, ' ').trim()
@@ -188,6 +189,7 @@ export function buildCompareTextReport(
   return lines.join('\n')
 }
 
+/** 报告 HTML 的文本转义。 */
 function escapeHtml(text: string): string {
   return text
     .replaceAll('&', '&amp;')
@@ -196,6 +198,7 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
+/** 生成带差异行高亮的独立 HTML 报告（删除行红色、新增行绿色，文档名做 HTML 转义）。 */
 export function buildCompareHtmlReport(
   summary: CompareSummary,
   nameA: string,
@@ -253,6 +256,7 @@ const SBS_PIXEL_SCALE = 2
  *
  * 输出为「一个新 PDF 页」：左边原文 A、右边原文 B，上方标注页码与差异行数。
  * 只用于「有差异的页」——完全相同的页没有必要进入对照文件。
+ * 某一侧页数较少时该侧画虚线占位框，不让整份对照导出失败。
  */
 export async function composeSideBySidePage(
   docA: PDFDocumentProxy,
@@ -261,15 +265,17 @@ export async function composeSideBySidePage(
   diff: { added: number; removed: number },
   labels: { a: string; b: string } = { a: 'A', b: 'B' }
 ): Promise<SideBySideImage> {
-  const pageA = await docA.getPage(pageNumber)
-  const pageB = await docB.getPage(pageNumber)
-  const viewA = pageA.getViewport({ scale: 1, rotation: 0 })
-  const viewB = pageB.getViewport({ scale: 1, rotation: 0 })
+  /* 某一侧页数更少时不能直接 getPage（会抛异常让整份对照 PDF 失败），用占位页代替 */
+  const pageA = pageNumber <= docA.numPages ? await docA.getPage(pageNumber) : null
+  const pageB = pageNumber <= docB.numPages ? await docB.getPage(pageNumber) : null
+  const viewA = pageA ? pageA.getViewport({ scale: 1, rotation: 0 }) : null
+  const viewB = pageB ? pageB.getViewport({ scale: 1, rotation: 0 }) : null
 
-  const scaleA = SBS_SIDE_WIDTH / viewA.width
-  const scaleB = SBS_SIDE_WIDTH / viewB.width
-  const heightA = viewA.height * scaleA
-  const heightB = viewB.height * scaleB
+  const scaleA = viewA ? SBS_SIDE_WIDTH / viewA.width : 1
+  const scaleB = viewB ? SBS_SIDE_WIDTH / viewB.width : 1
+  /* 缺少页面的一侧按 A4 纵向比例留白，保持左右两侧都有相同基准高度 */
+  const heightA = viewA ? viewA.height * scaleA : (SBS_SIDE_WIDTH * 1.414)
+  const heightB = viewB ? viewB.height * scaleB : (SBS_SIDE_WIDTH * 1.414)
   const sideHeight = Math.max(heightA, heightB)
 
   const pageWidth = SBS_MARGIN * 2 + SBS_SIDE_WIDTH * 2 + SBS_GAP
@@ -311,14 +317,35 @@ export async function composeSideBySidePage(
     ctx.textBaseline = 'bottom'
     ctx.fillText(label.slice(0, 60), px(xPt), px(SBS_MARGIN + SBS_HEADER - 2))
 
+    if (!page) {
+      /* 该文档没有这一页：画虚线占位框并注明，避免整份对照导出失败 */
+      const boxH = Math.round((sourceHeight / SBS_SIDE_WIDTH) * px(SBS_SIDE_WIDTH))
+      ctx.save()
+      ctx.strokeStyle = '#bdbdbd'
+      ctx.setLineDash([px(6), px(4)])
+      ctx.lineWidth = Math.max(1, px(1))
+      ctx.strokeRect(px(xPt) + 0.5, px(SBS_MARGIN + SBS_HEADER) + 0.5, px(SBS_SIDE_WIDTH) - 1, boxH - 1)
+      ctx.restore()
+      ctx.fillStyle = '#8a8a8a'
+      ctx.font = `${px(13)}px "Microsoft YaHei", sans-serif`
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'center'
+      ctx.fillText('该文档没有这一页', px(xPt + SBS_SIDE_WIDTH / 2), px(SBS_MARGIN + SBS_HEADER) + boxH / 2)
+      ctx.textAlign = 'start'
+      return
+    }
+
     const viewport = page.getViewport({
-      scale: (SBS_SIDE_WIDTH / page.getViewport({ scale: 1 }).width) * SBS_PIXEL_SCALE
+      scale: (SBS_SIDE_WIDTH / page.getViewport({ scale: 1 }).width) * SBS_PIXEL_SCALE,
+      rotation: 0
     })
     const temp = document.createElement('canvas')
     temp.width = Math.max(1, Math.round(viewport.width))
     temp.height = Math.max(1, Math.round(viewport.height))
     const tempCtx = temp.getContext('2d')
     if (!tempCtx) return
+    tempCtx.fillStyle = '#ffffff'
+    tempCtx.fillRect(0, 0, temp.width, temp.height)
     const task = page.render({ canvasContext: tempCtx, viewport })
     await (task as unknown as { promise: Promise<void> }).promise
 

@@ -48,6 +48,10 @@ interface EditBarProps {
   onExit: () => void
 }
 
+/**
+ * 内容编辑选项条：按当前编辑工具动态显示字号 / 线宽 / 填充 / 虚线 / 颜色 /
+ * 选图 / 删除等控件，并承载「导出 PDF」「完成」按钮与未导出提醒、导出进度。
+ */
 export function EditBar(props: EditBarProps): JSX.Element {
   const { tool } = props
   const showFontSize = tool === 'text'
@@ -238,6 +242,7 @@ export function EditBar(props: EditBarProps): JSX.Element {
   )
 }
 
+/** 按当前工具/是否待放置图片返回底部那行操作提示。 */
 function hintOf(tool: EditTool, pendingImage: boolean): string {
   switch (tool) {
     case 'none':

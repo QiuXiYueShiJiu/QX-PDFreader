@@ -101,6 +101,7 @@ const FONT_CANDIDATES: Array<{ file: string; postscriptName?: string }> = [
   { file: 'C:\\Windows\\Fonts\\simsun.ttc', postscriptName: 'SimSun' }
 ]
 
+/** 按候选列表找到第一个存在且非空的字体文件及其 PostScript 名。 */
 function pickFontFile(): { file: string; postscriptName?: string } | null {
   for (const candidate of FONT_CANDIDATES) {
     try {
@@ -366,6 +367,7 @@ function drawHeaderFooterOnDoc(
   return drawn
 }
 
+/** 页眉页脚与页码：按六个位置解析变量后逐页绘制并另存。 */
 async function applyHeaderFooter(
   win: BrowserWindow | null,
   payload: HeaderFooterPayload
@@ -417,6 +419,7 @@ function drawBatesOnDoc(
   })
 }
 
+/** 贝茨编号：按配置为每页绘制「前缀 + 定长数字 + 后缀」并另存。 */
 async function applyBates(win: BrowserWindow | null, payload: BatesPayload): Promise<ToolResult> {
   const source = await chooseSource(win, payload.sourcePath, '选择要添加贝茨编号的 PDF')
   const target = await chooseTarget(win, payload.targetPath, source, '另存为（含贝茨编号）', '-贝茨')
@@ -562,6 +565,7 @@ function writeBookmarkTree(doc: PDFDocument, items: BookmarkItem[]): number {
   return rootLevel.count
 }
 
+/** 书签编辑：按提交的树结构整棵重建文档目录并另存（页码越界会被裁剪）。 */
 async function applyBookmarks(
   win: BrowserWindow | null,
   payload: BookmarksPayload
@@ -645,6 +649,7 @@ async function attachmentAction(
   return { ok: true, paths: written, info: { 导出附件: written.length, 输出目录: outputDir } }
 }
 
+/** 按文件扩展名猜测 MIME 类型（用于附件流声明），未知时回退二进制流。 */
 function guessMime(file: string): string {
   const ext = extname(file).toLowerCase()
   const map: Record<string, string> = {
@@ -681,6 +686,7 @@ function fieldTypeOf(field: { constructor: { name: string } }): FormFieldInfo['t
   return 'unknown'
 }
 
+/** 读取 PDF 的全部 AcroForm 字段（名称/类型/当前值/选项/是否只读）。 */
 async function formsQuery(win: BrowserWindow | null, payload: FormsQueryPayload): Promise<FormsQueryResult> {
   const source = await chooseSource(win, payload.sourcePath, '选择要填写表单的 PDF')
   const { doc } = await openPdf(source)
@@ -716,6 +722,10 @@ async function formsQuery(win: BrowserWindow | null, payload: FormsQueryPayload)
   return { ok: true, hasForm: fields.length > 0, fields, info: { 字段数: fields.length } }
 }
 
+/**
+ * 填写表单：按字段名写入值（中文用嵌入字体生成外观），可选扁平化后另存；
+ * 单个字段填写失败只记警告，不中断其它字段。
+ */
 async function formsFill(win: BrowserWindow | null, payload: FormsFillPayload): Promise<ToolResult> {
   const source = await chooseSource(win, payload.sourcePath, '选择要填写表单的 PDF')
   const target = await chooseTarget(win, payload.targetPath, source, '另存为（已填表）', '-已填表')
@@ -1218,6 +1228,10 @@ function isInsideWritableDir(p: string): boolean {
   return bases.some((b) => isPathInside(b, p))
 }
 
+/**
+ * 保存任意二进制产物（导出 txt/html 等）：可走指定 targetPath 或弹保存框，
+ * 落盘前校验目标必须位于用户可写目录且不是可执行后缀。
+ */
 async function saveBinary(win: BrowserWindow | null, payload: SaveBinaryPayload): Promise<ToolResult> {
   let target = payload.targetPath ? resolve(payload.targetPath) : ''
   if (!target) {
@@ -1376,6 +1390,10 @@ const BATCH_LABEL: Record<BatchPayload['operation'], string> = {
   watermark: '水印'
 }
 
+/**
+ * 批量处理入口：对文件列表逐份应用页眉页脚 / 贝茨编号 / 加密，
+ * 失败计数汇总在返回信息里（全部失败才 ok=false）。
+ */
 async function batchApply(win: BrowserWindow | null, payload: BatchPayload): Promise<ToolResult> {
   const operation = payload.operation
   if (!(operation in BATCH_SUFFIX)) {
@@ -1465,6 +1483,10 @@ function wrap<T>(fn: (payload: T) => Promise<ToolResult>) {
   }
 }
 
+/**
+ * 注册全部 Acrobat 级文档编辑 IPC 通道（adv:*）。
+ * @param getWindow 返回当前主窗口；窗口已销毁时返回 null
+ */
 export function registerPdfAdvancedIpc(getWindow: () => BrowserWindow | null): void {
   const win = (): BrowserWindow | null => {
     const current = getWindow()

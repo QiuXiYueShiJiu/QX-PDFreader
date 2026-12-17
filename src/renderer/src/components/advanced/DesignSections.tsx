@@ -19,6 +19,7 @@ import { describeInfo, fileName, SourcePicker, runTask, type TaskApi } from './s
  * 1. 表单设计（创建 AcroForm 字段）
  * ============================================================ */
 
+/** 拖拽矩形（PDF 点坐标，左下角原点） */
 interface DraftRect {
   /** PDF 坐标（左下角原点） */
   x: number
@@ -27,20 +28,29 @@ interface DraftRect {
   height: number
 }
 
+/** 尚未提交到主进程的表单字段草稿（保存时才真正写入 AcroForm） */
 interface PendingField {
   id: string
   name: string
+  /** 字段类型：文本 / 复选 / 单选 / 下拉 */
   type: 'text' | 'checkbox' | 'radio' | 'dropdown'
+  /** 所在页（1 起） */
   page: number
   rect: DraftRect
+  /** 下拉/单选的选项列表 */
   options?: string[]
   defaultValue?: string | boolean
   fontSize?: number
 }
 
+/** 字段草稿的自增 id（仅界面 key 用途） */
 let fieldSeq = 0
 const newFieldId = (): string => `fd-${(fieldSeq += 1)}`
 
+/**
+ * 表单设计分区：在页面预览上拖框 → 填写字段属性 → 加入待创建列表 →
+ * 一次性交给主进程创建 AcroForm 字段并另存为新 PDF。
+ */
 export function FormDesignSection({
   task,
   currentDoc
@@ -48,6 +58,7 @@ export function FormDesignSection({
   task: TaskApi
   currentDoc: string
 }): JSX.Element {
+  // 源文档、当前预览页、页数/页面尺寸、预览图与加载/错误状态
   const [source, setSource] = useState(currentDoc)
   const [page, setPage] = useState(1)
   const [pageCount, setPageCount] = useState(0)
@@ -58,14 +69,17 @@ export function FormDesignSection({
 
   /* 正在拖出的矩形（屏幕坐标换算后的 PDF 坐标） */
   const [draft, setDraft] = useState<DraftRect | null>(null)
+  // 已确认的字段草稿列表与当前正在编辑的字段
   const [pending, setPending] = useState<PendingField[]>([])
   const [editor, setEditor] = useState<PendingField | null>(null)
 
+  // 预览舞台与拖拽起点；docRef 缓存当前 pdf.js 文档
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const docRef = useRef<PDFDocumentProxy | null>(null)
   const docPathRef = useRef('')
 
+  /** 复用已打开的文档；换源文件时先销毁旧文档。 */
   const ensureDoc = useCallback(async (filePath: string): Promise<PDFDocumentProxy> => {
     if (docRef.current && docPathRef.current === filePath) return docRef.current
     if (docRef.current) void docRef.current.destroy()
@@ -75,6 +89,7 @@ export function FormDesignSection({
     return doc
   }, [])
 
+  /** 渲染指定页预览（固定显示宽度 460px），作为拖框定位的底图。 */
   const renderPreview = useCallback(
     async (filePath: string, pageNo: number): Promise<void> => {
       if (!filePath) return
@@ -110,14 +125,17 @@ export function FormDesignSection({
     [ensureDoc]
   )
 
+  // 当前文档变化时补全初始源文件
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件或页码变化时重新渲染预览
   useEffect(() => {
     if (source) void renderPreview(source, page)
   }, [source, page, renderPreview])
 
+  // 卸载时释放文档
   useEffect(
     () => () => {
       if (docRef.current) void docRef.current.destroy()
@@ -126,6 +144,7 @@ export function FormDesignSection({
     []
   )
 
+  /** 指针坐标 → 页面坐标（PDF 点，左上角原点）。 */
   const toPdfPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const overlay = overlayRef.current
     if (!overlay) return null
@@ -137,6 +156,7 @@ export function FormDesignSection({
     }
   }
 
+  /** 按下：记录拖拽起点并捕获指针。 */
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (task.busy) return
     const point = toPdfPoint(event.clientX, event.clientY)
@@ -146,6 +166,7 @@ export function FormDesignSection({
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
+  /** 移动：用 min/abs 生成与拖拽方向无关的正向矩形。 */
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const start = dragStartRef.current
     if (!start || task.busy) return
@@ -159,6 +180,7 @@ export function FormDesignSection({
     })
   }
 
+  /** 松开：过小的框视为误触；否则换算成 PDF 坐标并打开字段属性编辑器。 */
   const onPointerUp = (): void => {
     const start = dragStartRef.current
     dragStartRef.current = null
@@ -176,6 +198,7 @@ export function FormDesignSection({
       width: Math.min(draft.width, pageSize.width),
       height: Math.min(draft.height, pageSize.height)
     }
+    // 默认字段名为「字段N」，默认文本类型与 12pt 字号
     setEditor({
       id: newFieldId(),
       name: `字段${pending.length + 1}`,
@@ -186,6 +209,7 @@ export function FormDesignSection({
     })
   }
 
+  /** 校验并提交编辑器里的字段到待创建列表。 */
   const addPending = (): void => {
     if (!editor) return
     const name = editor.name.trim()
@@ -193,6 +217,7 @@ export function FormDesignSection({
       task.setFeedback({ kind: 'error', text: '请填写字段名' })
       return
     }
+    // 字段名在整份 PDF 内必须唯一，重名会被 pdf-lib 覆盖
     if (pending.some((item) => item.name === name)) {
       task.setFeedback({ kind: 'error', text: `字段名「${name}」已存在` })
       return
@@ -205,6 +230,7 @@ export function FormDesignSection({
     setEditor(null)
   }
 
+  /** PDF 坐标 → 舞台内百分比定位（注意纵向翻转回左上角原点）。 */
   const rectStyle = (rect: DraftRect): CSSProperties => ({
     left: `${(rect.x / pageSize.width) * 100}%`,
     top: `${((pageSize.height - rect.y - rect.height) / pageSize.height) * 100}%`,
@@ -212,6 +238,7 @@ export function FormDesignSection({
     height: `${(rect.height / pageSize.height) * 100}%`
   })
 
+  /** 把全部待创建字段提交主进程写入 AcroForm 并另存。 */
   const save = (): void => {
     if (pending.length === 0) {
       task.setFeedback({ kind: 'error', text: '还没有添加任何字段' })
@@ -440,6 +467,10 @@ export function FormDesignSection({
  * 2. 提取内嵌图片
  * ============================================================ */
 
+/**
+ * 提取内嵌图片分区：扫描 PDF 中每页的位图资源去重后导出为 PNG，
+ * 不选输出目录时由主进程弹出文件夹选择框。
+ */
 export function ExtractImagesSection({
   task,
   currentDoc
@@ -448,17 +479,20 @@ export function ExtractImagesSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 可选输出目录，空串表示执行时再弹框选择
   const [outputDir, setOutputDir] = useState('')
 
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 选择输出目录。 */
   const pickFolder = async (): Promise<void> => {
     const dir = await window.pdfApp.tools.pickFolder()
     if (dir) setOutputDir(dir)
   }
 
+  /** 扫描并导出内嵌图片：提图阶段占前 80% 进度，落盘阶段占其余。 */
   const start = async (): Promise<void> => {
     if (!source) {
       task.setFeedback({ kind: 'error', text: '请先选择 PDF' })
@@ -470,6 +504,7 @@ export function ExtractImagesSection({
     let doc: PDFDocumentProxy | null = null
     try {
       doc = await openPdfForTools(source)
+      // 遍历页面资源中的位图并转 PNG（内部按图片内容去重）
       const images = await extractEmbeddedImages(doc, (done, total) =>
         task.setProgress(Math.round((done / total) * 80))
       )
@@ -481,6 +516,7 @@ export function ExtractImagesSection({
         return
       }
       task.setBusy('正在保存图片…')
+      // 文件名带页码和图片序号，避免同名覆盖
       const result = await window.pdfApp.tools.saveImages({
         singleFile: false,
         outputDir: outputDir || undefined,
@@ -508,6 +544,7 @@ export function ExtractImagesSection({
         text: cause instanceof Error ? cause.message : String(cause)
       })
     } finally {
+      // 释放文档并结束忙碌态
       if (doc) void doc.destroy()
       task.setBusy(null)
     }
@@ -554,6 +591,10 @@ export function ExtractImagesSection({
  * 3. 打印
  * ============================================================ */
 
+/**
+ * 打印分区：主进程把页面渲染成高分辨率位图后调系统打印；
+ * 「渲染检查」走 dryRun，只验证渲染链路与页码范围，不真正发送打印任务。
+ */
 export function PrintSection({
   task,
   currentDoc
@@ -562,14 +603,18 @@ export function PrintSection({
   currentDoc: string
 }): JSX.Element {
   const [source, setSource] = useState(currentDoc)
+  // 打印份数（1–20）
   const [copies, setCopies] = useState(1)
+  // 渲染检查进行中标志（避免重复点击）
   const [checking, setChecking] = useState(false)
+  // 页码范围文本，如 "1-3,5"；空表示全部页
   const [pageRange, setPageRange] = useState('')
 
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  /** 真正发起打印（主进程负责弹系统打印对话框）。 */
   const print = (): void => {
     void runTask(
       task,
@@ -584,6 +629,7 @@ export function PrintSection({
     )
   }
 
+  /** 渲染检查：dryRun=true 只渲染不打印，用于提前发现渲染错误。 */
   const dryRun = async (): Promise<void> => {
     if (!source) return
     setChecking(true)

@@ -175,9 +175,14 @@ interface SettingsPanelProps {
   onClose: () => void
 }
 
-/** 导出形式与同目录的 Sidebar / Toolbar / RightPanel 保持一致，统一用具名导出 */
+/** 文件关联支持批量勾选的扩展名列表（与 Sidebar/Toolbar/RightPanel 的入口一致） */
 const ASSOC_EXTS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.ico', '.tif', '.tiff'] as const
 
+/**
+ * 设置面板根组件（纯受控）。
+ * 所有设置值由 props.settings 提供，修改通过 props.onChange(patch) 回传父级落盘；
+ * 面板内部只保留少量临时 UI 状态（选图/检查更新/关于信息）。
+ */
 export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProps): JSX.Element {
   /** 打开时把焦点移进来，关闭时还给原来的元素 —— 键盘和读屏用户才不会迷路 */
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -188,12 +193,14 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
     if (!settings.readerImage) return ''
     const encoded = settings.readerImage
       .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
       .split('/')
       .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
       .join('/')
     return `pdf-file:///${encoded}`
   }, [settings.readerImage])
 
+  /** 选背景图片：防重入，选中后立即写回 readerImage 设置 */
   const [picking, setPicking] = useState(false)
   const onPickImage = async (): Promise<void> => {
     if (picking) return
@@ -250,9 +257,8 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
   /**
    * 手动检查（设置页入口）。
    *
-   * 查到新版本时把结果塞进全局 store —— 右下角浮层会自动出现并开始下载，
-   * 用户不需要在这里再点一次「下载」。查不到就只在本卡片里回一句，
-   * 不打扰界面其它部分。
+   * 查到新版本时把结果塞进全局 store 弹出提示框，由用户点「前往官网下载」；
+   * 本程序不再下载或安装更新包。查不到就只在本卡片里回一句，不打扰界面其它部分。
    */
   const checkUpdateNow = useViewer((s) => s.checkUpdateNow)
   const setShowThemeStore = useViewer((s) => s.setShowThemeStore)
@@ -264,9 +270,10 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
     setChecking(true)
     setCheckMsg('')
     try {
+      // 复用全局检查逻辑：查到新版本会写入 store，右下角浮层自动弹出下载流程
       const result = await checkUpdateNow()
       if (!result.ok) setCheckMsg(result.error ?? '检查失败，请稍后再试')
-      else if (result.newer) setCheckMsg(`发现新版本 v${result.latest}，正在下载…`)
+      else if (result.newer) setCheckMsg(`发现新版本 v${result.latest}，请前往官网下载`)
       else setCheckMsg('已是最新版本')
     } catch {
       setCheckMsg('检查失败，请稍后再试')
@@ -803,6 +810,22 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
                 onChange={(checked) => onChange({ enableShortcuts: checked })}
               />
             </div>
+
+            {/* 低配置模式（26B1V01）：老旧一体机 / 集显 / 远程桌面更流畅 */}
+            <div className="sb-field sb-field-inline">
+              <div className="sb-field-text">
+                <span className="sb-field-label">低配置模式</span>
+                <span className="sb-field-hint">
+                  关闭界面动画、背景模糊与毛玻璃，并降低缩略图并发；旧电脑或远程桌面更流畅
+                </span>
+              </div>
+              <Switch
+                id={`${idPrefix}-performance`}
+                label="低配置模式"
+                checked={settings.performanceMode}
+                onChange={(checked) => onChange({ performanceMode: checked })}
+              />
+            </div>
           </section>
 
           {/* ---------------- 文件关联 ---------------- */}
@@ -919,7 +942,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
               onChange={(v) => onChange({ updateAutoCheck: v })}
             />
             <p className="sb-field-hint">
-              自动检查是静默的：只有查到新版本才会弹一次提示框，不会自己下载。
+              自动检查是静默的：只有查到新版本才会弹一次提示框；更新需到官网下载页手动下载安装，本程序不会拉取安装包。
             </p>
 
             <div className="sb-field">
@@ -927,7 +950,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
               <div className="sb-seg" role="radiogroup" aria-label="新版本提示">
                 {(
                   [
-                    ['ask', '每次询问', '查到就弹框：立即更新 / 七天不通知 / 跳过这个版本 / 不再通知'],
+                    ['ask', '每次询问', '查到就弹框：前往官网下载 / 七天不通知 / 跳过这个版本 / 不再通知'],
                     ['never', '不再通知', '彻底不弹；想更新时点上面的「检查更新」']
                   ] as const
                 ).map(([value, label, tip]) => (
@@ -1002,7 +1025,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
                   ))}
                 </div>
                 <p className="sb-field-hint">
-                  自动会同时问镜像站与 GitHub，取版本更高的那个；同版本优先用镜像站，下载更快。
+                  自动会同时问镜像站与 GitHub，取版本更高的那个；只用于提示是否有新版本，不会下载安装包。
                 </p>
               </div>
             ) : null}
@@ -1018,8 +1041,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
             <div className="sb-about">
               <p className="sb-about__name">秋夕-PDF阅读器</p>
               <p className="sb-about__version">
-                版本 {about?.version ?? '…'}
-                {about?.build ? `（构建 ${about.build}）` : ''}
+                版本 {about?.build || about?.version || '…'}
               </p>
               {/*
                 著作权声明。

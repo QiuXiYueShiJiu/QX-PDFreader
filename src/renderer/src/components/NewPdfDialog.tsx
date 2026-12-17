@@ -16,7 +16,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { FilePlus2, X } from 'lucide-react'
 
+/** 最大页数（与主进程 normalizeBlankSpec 的上限一致）。 */
 const MAX_PAGES = 200
+/** 可选纸张尺寸与底色色板 */
 const PAPER_SIZES = ['A4', 'A3', 'Letter'] as const
 const BACKGROUNDS = [
   { value: '#ffffff', label: '纯白' },
@@ -32,11 +34,18 @@ interface NewPdfDialogProps {
   onCreated?: (path: string, pages: number) => void
 }
 
+/**
+ * 新建空白 PDF 对话框。
+ * 校验页数范围后在本地保存用户选择的纸张/方向/底色，
+ * 点击「创建并打开」调用主进程 create.blank 生成并打开。
+ */
 export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Element {
+  // 表单状态：页数、纸张、方向（landscape=true 横向）、底色
   const [pages, setPages] = useState(1)
   const [size, setSize] = useState<PaperSize>('A4')
   const [landscape, setLandscape] = useState(false)
   const [background, setBackground] = useState<string>('#ffffff')
+  // busy 防重入；notice 展示创建失败原因
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -77,6 +86,7 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  /** 调用主进程创建空白 PDF：成功则回调 onCreated 并关闭对话框。 */
   async function create(): Promise<void> {
     const api = window.pdfApp
     if (!api) {
@@ -86,6 +96,7 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
     setBusy(true)
     setNotice(null)
     try {
+      // pages 先夹紧到 1~200，防止手输越界
       const result = await api.create.blank({
         pages: clampPages(pages),
         size,
@@ -249,6 +260,7 @@ export function NewPdfDialog({ onClose, onCreated }: NewPdfDialogProps): JSX.Ele
   )
 }
 
+/** 页数夹紧：非有限数按 1，四舍五入并限制在 [1, MAX_PAGES]。 */
 function clampPages(value: number): number {
   if (!Number.isFinite(value)) return 1
   return Math.min(MAX_PAGES, Math.max(1, Math.round(value)))

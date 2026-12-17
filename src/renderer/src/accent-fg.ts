@@ -13,6 +13,7 @@
  * 用户自定义强调色、市场主题包的 accent 也因此自动合规。
  */
 
+/** 浅色强调色上使用的深色前景（RGB 三元组）。 */
 export const ACCENT_FG_LIGHT = '255 255 255'
 export const ACCENT_FG_DARK = '18 22 30'
 

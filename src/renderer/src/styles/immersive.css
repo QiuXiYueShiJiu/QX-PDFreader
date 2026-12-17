@@ -1,0 +1,210 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright 2026 秋夕月拾旧 */
+
+/*
+ * 26B1V01 新增：
+ *   ① 沉浸模式：放映（系统全屏 + 仅保留下方批注工具栏）与阅读（窗口内全屏）；
+ *   ② 内容编辑选项条移到底部悬浮栏上方（不再挤占顶部功能区）；
+ *   ③ 低配置模式（html[data-perf='low']）：关闭动画/过渡/模糊/毛玻璃。
+ */
+
+/* ---------- 内容编辑选项条（底部悬浮） ---------- */
+
+.dock-editbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(46px + clamp(44px, 2.7vw, 66px) + clamp(8px, 0.7vw, 20px) + 10px);
+  transform: translateX(-50%);
+  z-index: 61;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.dock-editbar > * {
+  pointer-events: auto;
+}
+
+.dock-editbar[data-hidden='1'] {
+  display: none;
+}
+
+/* ---------- 状态栏沉浸入口 ---------- */
+
+.statusbar__immersive {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid rgb(var(--line) / 0.8);
+}
+
+.statusbar__mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid rgb(var(--border));
+  border-radius: 6px;
+  background: rgb(var(--surface));
+  color: rgb(var(--text));
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.statusbar__mode-btn:hover {
+  border-color: rgb(var(--accent));
+  color: rgb(var(--accent));
+}
+
+.statusbar__mode-btn.is-active {
+  background: rgb(var(--accent));
+  border-color: rgb(var(--accent));
+  color: rgb(var(--accent-fg, 255 255 255));
+}
+
+/* ---------- 沉浸模式：退出提示条 ---------- */
+
+.immersive-bar {
+  position: fixed;
+  top: 10px;
+  right: 14px;
+  z-index: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 12px;
+  border-radius: 999px;
+  background: rgb(20 22 28 / 0.42);
+  color: #fff;
+  font-size: 12px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.immersive-bar:hover {
+  opacity: 0.96;
+}
+
+.immersive-bar__exit {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid rgb(255 255 255 / 0.4);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 放映模式只保留下方批注工具栏：右上角只留一个很淡的退出按钮，悬停才显眼 */
+.app.is-presenting .immersive-bar__label {
+  display: none;
+}
+
+.app.is-presenting .immersive-bar {
+  opacity: 0.22;
+  padding: 4px;
+  background: transparent;
+}
+
+.immersive-bar__exit:hover {
+  background: rgb(255 255 255 / 0.28);
+}
+
+/* ---------- 阅读模式（窗口内全屏） ---------- */
+
+.app.is-reading .titlebar,
+.app.is-reading .tabbar,
+.app.is-reading .ribbon,
+.app.is-reading .rail--left,
+.app.is-reading .rail--right,
+.app.is-reading .sidebar,
+.app.is-reading .statusbar,
+.app.is-reading .dock,
+.app.is-reading .dock-editbar,
+.app.is-reading .drawbar,
+.app.is-reading .toast,
+.app.is-reading .drop-hint {
+  display: none !important;
+}
+
+/* 阅读模式隐藏侧栏后，正文铺满整个窗口 */
+.app.is-reading .app__body {
+  height: 100vh;
+}
+
+/* ---------- 放映模式（系统全屏，仅保留下方批注工具栏） ---------- */
+
+.app.is-presenting .titlebar,
+.app.is-presenting .tabbar,
+.app.is-presenting .ribbon,
+.app.is-presenting .rail--left,
+.app.is-presenting .rail--right,
+.app.is-presenting .sidebar,
+.app.is-presenting .statusbar,
+.app.is-presenting .drawbar,
+.app.is-presenting .toast,
+.app.is-presenting .drop-hint {
+  display: none !important;
+}
+
+.app.is-presenting .app__body {
+  height: 100vh;
+}
+
+/* 状态栏隐藏后，底栏贴近屏幕底部；编辑选项条跟着上移 */
+.app.is-presenting .dock {
+  bottom: 14px;
+}
+
+.app.is-presenting .dock-editbar {
+  bottom: calc(14px + clamp(44px, 2.7vw, 66px) + clamp(8px, 0.7vw, 20px) + 10px);
+}
+
+/* 放映/阅读中不要文字被选中模糊焦点 */
+.app.is-reading,
+.app.is-presenting {
+  background: #000;
+}
+
+/* ---------- 低配置模式 ---------- */
+
+html[data-perf='low'] *,
+html[data-perf='low'] *::before,
+html[data-perf='low'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-perf='low'] .dock,
+html[data-perf='low'] .ribbon,
+html[data-perf='low'] .sidebar,
+html[data-perf='low'] .market__card,
+html[data-perf='low'] .plugin-store__card,
+html[data-perf='low'] .sb-settings-panel,
+html[data-perf='low'] .tools-panel,
+html[data-perf='low'] .upd-card,
+html[data-perf='low'] .edit-selbar,
+html[data-perf='low'] .edit-menu {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-perf='low'] .app__viewer::before {
+  filter: none !important;
+  transform: none !important;
+}
+
+html[data-perf='low'] .titlebar__btn,
+html[data-perf='low'] .rail-btn,
+html[data-perf='low'] .dock__btn,
+html[data-perf='low'] .ribbon__btn {
+  transition: none !important;
+}

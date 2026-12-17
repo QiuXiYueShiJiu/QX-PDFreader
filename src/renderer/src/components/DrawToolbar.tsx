@@ -21,7 +21,6 @@
  *   所以把「同一个按钮再点一次」也做成出口。
  */
 
-import { useEffect, useState } from 'react'
 import {
   ArrowUpRight,
   Circle,
@@ -33,16 +32,18 @@ import {
   Minus,
   MousePointer2,
   PaintBucket,
+  Plug,
   Redo2,
+  Save,
   Square,
   Type,
   Undo2
 } from 'lucide-react'
 import type { EditTool } from '@shared/types'
 import { useViewer } from '../store'
+import { exportNow } from '../close-guard'
 import { RibbonTabs } from './RibbonTabs'
 import type { RibbonGroup } from './RibbonTabs'
-import { getEditBarRenderer, subscribeEditBar } from './edit/ContentEditBridge'
 
 /*
  * 调色盘已经搬到 `pen-colors.ts`（下栏与编辑条共用一份）。
@@ -116,7 +117,12 @@ const EDIT_TOOLS: ReadonlyArray<{
   }
 ]
 
-export function DrawToolbar({ zone = 'edit' }: { zone?: 'edit' | 'pen' } = {}): JSX.Element | null {
+/**
+ * 「开始」页功能区装配组件。
+ * 构造「插入/编辑」两组功能按钮（分屏对比、漫游、内容编辑工具、加删页、撤销重做），
+ * 并挂载内容编辑条（editDock）后交给 RibbonTabs 渲染。
+ */
+export function DrawToolbar(): JSX.Element | null {
   const drawMode = useViewer((s) => s.drawMode)
   const eraserMode = useViewer((s) => s.eraserMode)
   const annotations = useViewer((s) => s.annotations)
@@ -136,22 +142,32 @@ export function DrawToolbar({ zone = 'edit' }: { zone?: 'edit' | 'pen' } = {}): 
   const compareOpen = useViewer((s) => s.compareOpen)
   const openComparePane = useViewer((s) => s.openComparePane)
   const closeComparePane = useViewer((s) => s.closeComparePane)
+  /* 已安装插件注册的命令：直接放在「开始」页顶部常驻功能区，装完即可看到 */
+  const pluginCommands = useViewer((s) => s.pluginCommands)
+  const runPluginCommand = useViewer((s) => s.runPluginCommand)
+  /** 未导出的编辑：顶部常驻「保存」按钮据此高亮并触发导出 */
+  const exportDirty = useViewer((s) => s.exportDirty)
+
+  /** 顶部常驻「保存」：把批注/编辑导出成新的 PDF（与 Ctrl+S 同一入口） */
+  const saveDocument = async (): Promise<void> => {
+    const state = useViewer.getState()
+    if (!state.filePath) {
+      state.showToast('先打开一份 PDF', 2200)
+      return
+    }
+    if (!state.exportDirty) {
+      state.showToast('没有需要保存的改动', 2000)
+      return
+    }
+    const result = await exportNow()
+    if (!result) state.showToast('导出还没准备好，请稍后再试', 2400)
+  }
 
   /**
-   * 订阅「编辑条渲染入口」。
-   *
-   * 为什么用版本号而不是把 React 节点塞进 state：
-   *   节点是每次都新建的，塞进 state 会让「同一次渲染里 setState」变成死循环；
-   *   版本号只在**注册变化**时自增，稳定且能触发重渲染。
+   * 编辑选项条不再挂在顶部功能区下面（26B1V01：用户反馈「点击批注/编辑后上方
+   * 多出一条工具栏」）。它改由下方悬浮条 BottomDock 通过 ContentEditBridge 渲染，
+   * 与画笔调色盘同处一条底部区域，顶部只剩常驻功能区。
    */
-  const [editBarVersion, setEditBarVersion] = useState(0)
-  useEffect(() => subscribeEditBar(setEditBarVersion), [])
-  /*
-   * ★ 必须**调用**渲染入口拿到节点；直接把它当元素渲染会得到
-   *   「函数不是 ReactNode」的类型错误（tsc 会拦住，运行时则是空白）。
-   */
-  const editBar = getEditBarRenderer()?.() ?? null
-  void editBarVersion // 依赖它触发重渲染：注册变化时版本号变，这里就会重新取一次
 
   /** 漫游态：没有画笔、没有橡皮、也没选编辑工具 */
   const roaming = editTool === 'none' && !drawMode && !eraserMode
@@ -232,6 +248,16 @@ export function DrawToolbar({ zone = 'edit' }: { zone?: 'edit' | 'pen' } = {}): 
     name: '编辑',
     items: [
       {
+        id: 'save-pdf',
+        label: '保存',
+        icon: <Save size={16} aria-hidden="true" />,
+        onClick: () => void saveDocument(),
+        active: exportDirty,
+        title: exportDirty
+          ? '保存：把批注与编辑导出为新的 PDF（Ctrl+S）'
+          : '保存：导出为新的 PDF（Ctrl+S）'
+      },
+      {
         id: 'undo',
         label: '撤销',
         icon: <Undo2 size={16} aria-hidden="true" />,
@@ -257,11 +283,23 @@ export function DrawToolbar({ zone = 'edit' }: { zone?: 'edit' | 'pen' } = {}): 
   void annotations
 
   const homeGroups: RibbonGroup[] = [insertGroup, actionGroup]
+  if (pluginCommands.length > 0) {
+    homeGroups.push({
+      name: '插件',
+      items: pluginCommands.map((command) => ({
+        id: command.id,
+        label: command.label,
+        icon: <Plug size={16} aria-hidden="true" />,
+        onClick: () => void runPluginCommand(command.id),
+        title: `插件命令：${command.label}`
+      }))
+    })
+  }
 
   /*
    * zone='pen' 是历史遗留（授课类工具曾单独挂在底部胶囊里）。
    * 现在上栏只有一条功能区、画笔在下栏悬浮条，App 也只渲染默认的 edit 实例；
    * 保留这个 prop 是为了不破坏其它分支的调用方。
    */
-  return <RibbonTabs homeGroups={homeGroups} editDock={zone === 'edit' ? editBar : null} />
+  return <RibbonTabs homeGroups={homeGroups} />
 }

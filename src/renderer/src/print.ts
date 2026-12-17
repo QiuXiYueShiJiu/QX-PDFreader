@@ -33,12 +33,14 @@ declare global {
 /** 1 PDF 点 = 25.4/72 毫米 */
 const PT_TO_MM = 25.4 / 72
 
+/** 记录打印失败原因到全局约定字段，并更新页面状态文本。 */
 function fail(message: string): void {
   window.__printError = message
   const status = document.getElementById('status')
   if (status) status.textContent = `打印预览失败：${message}`
 }
 
+/** 主流程：按 URL 参数加载 PDF、筛选页码、逐页渲染为 mm 尺寸的页容器并标记就绪。 */
 async function renderAll(): Promise<void> {
   const params = new URLSearchParams(window.location.search)
   const pdfUrl = params.get('pdf') ?? ''

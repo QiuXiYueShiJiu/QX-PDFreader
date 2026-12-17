@@ -130,7 +130,7 @@ run(
     '--win',
     '--x64',
     '--config.nsis.oneClick=true',
-    '--config.nsis.perMachine=false',
+    '--config.nsis.perMachine=true',
     '--config.nsis.allowToChangeInstallationDirectory=false',
     // 装完自动启动：快速部署时少一次点击
     '--config.nsis.runAfterFinish=true',
@@ -158,7 +158,7 @@ if (WITH_SPECIAL) {
       '--win',
       '--x64',
       '--config.nsis.oneClick=true',
-      '--config.nsis.perMachine=false',
+      '--config.nsis.perMachine=true',
       '--config.nsis.allowToChangeInstallationDirectory=false',
       // 静默部署版装完不自动启动：单位部署时批量装完再统一开
       '--config.nsis.runAfterFinish=false',

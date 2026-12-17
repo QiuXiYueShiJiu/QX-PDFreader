@@ -9,6 +9,7 @@
  *
  * 比 π6 的六色更克制：教学批注常用红蓝黑，因此把这三个排在前面。
  */
+/** 画笔颜色表：value 为十六进制色值，label 为界面中文名（红/蓝/绿优先）。 */
 export const PEN_COLORS = [
   { value: '#e5484d', label: '红' },
   { value: '#2f7fe8', label: '蓝' },

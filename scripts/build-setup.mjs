@@ -54,7 +54,7 @@ const VARIANT = (() => {
  * 原因：应用内的静默更新是「退出时以普通权限 spawn 安装包 /S」，装到 Program Files
  * 会因为缺提权而写不进去（实测 /S 退出码 0 但目录没创建），等于静默更新整个失效。
  */
-const DEFAULT_INSTALL_DIR = '$LOCALAPPDATA\\Programs\\QiuXiPDFReader'
+const DEFAULT_INSTALL_DIR = 'C:\\Program Files\\QXClass\\PDFreader'
 
 /**
  * 首次运行 build-setup 时写进 build/packaging.json 的**通用默认值**。
@@ -63,7 +63,7 @@ const DEFAULT_INSTALL_DIR = '$LOCALAPPDATA\\Programs\\QiuXiPDFReader'
  *   交付时把真实值填进 build/packaging.json（该文件不发布），
  *   或者直接用环境变量 PDFREADER_INSTALL_DIR / PDFREADER_QUICK_NAME 覆盖。
  */
-const DEFAULT_DELIVERY_INSTALL_DIR = '$LOCALAPPDATA\\Programs\\QiuXiPDFReader'
+const DEFAULT_DELIVERY_INSTALL_DIR = 'C:\\Program Files\\QXClass\\PDFreader'
 const DEFAULT_DELIVERY_QUICK_ARTIFACT = 'PDF阅读器-快速安装.${ext}'
 
 /** 默认产物名（通用） */
@@ -239,6 +239,14 @@ function legacyCleanupBlock() {
     .join('\n')
 }
 
+const pkgVersion = (() => {
+  try {
+    return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).buildVersion ?? ''
+  } catch {
+    return ''
+  }
+})()
+
 function renderNsh(variant) {
   /*
    * 变体标记：写成 !define 而不是靠替换正文。
@@ -264,6 +272,7 @@ sis.include 被包在宏里导致的 include guard 问题。
     .replaceAll('@@LEGAL_ORG@@', v.org)
     .replaceAll('@@LEGAL_USAGE_SCOPE@@', v.usageScope)
     .replaceAll('@@LEGAL_SUPPORT@@', v.support)
+    .replaceAll('@@BUILD_VERSION@@', String(pkgVersion || ''))
 }
 
 /* 默认先写标准版（build-installers.mjs 会在每次打包前重写对应变体） */

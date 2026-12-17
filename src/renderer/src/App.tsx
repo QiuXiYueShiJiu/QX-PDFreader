@@ -38,6 +38,7 @@ import { ToolsPanel } from './components/ToolsPanel'
 import { ScreenMask } from './components/ScreenMask'
 import { UpdateDialog } from './components/UpdateDialog'
 import { FeatureTour } from './components/FeatureTour'
+import { DisclaimerToast } from './components/DisclaimerToast'
 import { MarketPanel } from './components/MarketPanel'
 import { PluginStore } from './components/PluginStore'
 import { ComparePane } from './components/ComparePane'
@@ -45,6 +46,10 @@ import { ImageToolsPanel } from './components/ImageToolsPanel'
 import { useDropZone } from './hooks/useDropZone'
 import { exportNow, guardUnsaved, installCloseGuard, registerExporter } from './close-guard'
 
+/**
+ * 应用主界面根组件：组合顶部功能区、左右栏、底部悬浮画笔条、各面板浮层，
+ * 并负责初始化 store、加载文档批注、注册关闭守卫与文件拖放。
+ */
 export default function App(): JSX.Element {
   const init = useViewer((s) => s.init)
   const settings = useViewer((s) => s.settings)
@@ -56,6 +61,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   const showTools = useViewer((s) => s.showTools)
   const toast = useViewer((s) => s.toast)
   const error = useViewer((s) => s.error)
+  const loading = useViewer((s) => s.loading)
   const recent = useViewer((s) => s.recent)
 
   const setShowSettings = useViewer((s) => s.setShowSettings)
@@ -66,6 +72,38 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   /* ---------- 分屏对比 ---------- */
   const compareOpen = useViewer((s) => s.compareOpen)
 
+
+  /* ---------- 沉浸模式（放映 / 阅读） ---------- */
+  const immersive = useViewer((s) => s.immersive)
+  const exitImmersive = useViewer((s) => s.exitImmersive)
+
+  /*
+   * 主进程发来的「全屏状态变化」：用户用系统方式（F11 / Esc / 手势）退出全屏时，
+   * 同步退出放映模式，避免界面层还停在只保留下方批注栏的状态。
+   */
+  useEffect(() => {
+    return window.pdfApp.win.onFullscreenChange((full) => {
+      const state = useViewer.getState()
+      if (!full && state.immersive === 'presentation') state.exitImmersive()
+    })
+  }, [])
+
+  /* 独立新窗口启动参数：?open=<路径>&page=N（拖标签拆窗时由主进程拼进 URL） */
+  const detachedReady = useViewer((s) => s.settingsReady)
+  useEffect(() => {
+    if (!detachedReady) return
+    const params = new URLSearchParams(window.location.search)
+    const open = params.get('open')
+    if (!open) return
+    const pageNo = Number(params.get('page')) || undefined
+    /* 清掉查询参数，避免刷新/重载时再次打开 */
+    try {
+      window.history.replaceState(null, '', window.location.pathname)
+    } catch {
+      /* 忽略 */
+    }
+    void useViewer.getState().openFile(open, pageNo)
+  }, [detachedReady])
 
   /* ---------- 批注 ---------- */
   const annotations = useViewer((s) => s.annotations)
@@ -82,6 +120,8 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   /* ---------- 初始化 ---------- */
   useEffect(() => {
     void init()
+    /* 启动后即加载已装插件与命令表，不必等用户打开插件商店才出现在工具栏 */
+    void useViewer.getState().loadPlugins()
   }, [init])
 
   /**
@@ -301,6 +341,12 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
 
       // Esc 优先：关掉任何浮层或回到漫游（画笔 / 橡皮 / 漫游 三选一）
       if (e.key === 'Escape') {
+        /* 沉浸模式（放映 / 阅读）最优先退出，再处理普通浮层 */
+        if (s.immersive !== 'none') {
+          s.exitImmersive()
+          e.preventDefault()
+          return
+        }
         /*
          * 遮罩排在最前：黑屏/聚光灯是「全屏覆盖」状态，
          * 用户最想先退出的就是它（屏幕全黑时按 Esc 是本能反应）。
@@ -503,11 +549,34 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   /*
    * 功能介绍：只在设置里没标记「看过」时弹一次。
    *
-   * 用本地 state 而不是直接读 settings.tourSeen：
-   * 用户取消勾选「以后不再显示」时，本次要关掉、但下次还得弹 ——
-   * 那就不写设置；直接绑 settings 会让它关不掉。
+   * ★ 不能再用 useState(settings.tourSeen === false) 初始化：
+   *   首帧时 store 里的 settings 还是 DEFAULT_SETTINGS（tourSeen=false），
+   *   init() 异步读回真正的设置后也不会重算 state —— 结果不管用户是否
+   *   勾过「以后不再显示」，每次启动都会弹。改成等 settingsReady 后再决定一次。
+   *   依赖故意只有 settingsReady：本次会话里关掉后（含未勾选记忆）不会再次弹。
    */
-  const [tourOpen, setTourOpen] = useState(settings.tourSeen === false)
+  const settingsReady = useViewer((s) => s.settingsReady)
+  const [tourOpen, setTourOpen] = useState(false)
+  useEffect(() => {
+    if (!settingsReady) return
+    if (!useViewer.getState().settings.tourSeen) setTourOpen(true)
+  }, [settingsReady])
+
+  /*
+   * 自动检查更新：主进程查完通过 app:update-available 推送结果，这里必须
+   * 接上并写进 store，否则「启动时自动检查更新」永远静默（UpdateDialog 收不到）。
+   * 用户选过「不再通知 / 跳过此版本 / 七天内不提醒」时按设置过滤。
+   */
+  useEffect(() => {
+    return window.pdfApp.update.onAvailable((info) => {
+      if (!info?.ok || !info.newer) return
+      const cfg = useViewer.getState().settings
+      if (cfg.updateNotify === 'never') return
+      if (cfg.updateSkipVersion && cfg.updateSkipVersion === info.latest) return
+      if (cfg.updateSnoozeUntil && cfg.updateSnoozeUntil > Date.now()) return
+      useViewer.getState().setUpdateInfo(info)
+    })
+  }, [])
 
   const closeTour = useCallback(
     (remember: boolean) => {
@@ -539,8 +608,12 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   const facing = viewMode === 'facing' || viewMode === 'facing-continuous'
 
   return (
-    <div className={`app ${dragging ? 'is-dragging' : ''}`}>
-      <TitleBar subtitle={fileName || undefined} />
+    <div
+      className={`app ${dragging ? 'is-dragging' : ''}${
+        immersive === 'presentation' ? ' is-presenting' : immersive === 'reading' ? ' is-reading' : ''
+      }`}
+    >
+      <TitleBar subtitle={fileName || undefined} dirty={exportDirty} />
       <TabBar />
       {/*
         工具条挂载顺序（2026-10-27 定稿）：
@@ -585,6 +658,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
           ) : (
             <EmptyState
               hasDoc={hasDoc}
+              loading={loading}
               error={docError ?? error}
               recent={recent}
               onOpenRecent={(path) => void openFile(path)}
@@ -626,7 +700,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
       <ScreenMask />
 
       {/* 启动声明：右下角浮层，可见主题自适应，可勾选不再提示 */}
-
+      <DisclaimerToast />
       {/* 版本更新：右下角浮层，自动下载、下完再问装不装 */}
       <UpdateDialog />
       <FeatureTour open={tourOpen} onClose={closeTour} />
@@ -653,6 +727,24 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
           onChange={onSettingsChange}
           onClose={() => setShowSettings(false)}
         />
+      ) : null}
+
+      {/* 沉浸模式（放映 / 阅读）下的退出入口与提示 */}
+      {immersive !== 'none' ? (
+        <div className="immersive-bar" data-immersive={immersive}>
+          <span className="immersive-bar__label">
+            {immersive === 'presentation' ? '放映模式 · 仅保留下方批注工具栏' : '阅读模式'}
+          </span>
+          <button
+            type="button"
+            className="immersive-bar__exit"
+            data-tb-id="immersive-exit"
+            onClick={() => exitImmersive()}
+            title="退出沉浸模式（Esc）"
+          >
+            退出（Esc）
+          </button>
+        </div>
       ) : null}
 
       {dragging ? <div className="drop-hint">松开以打开 PDF</div> : null}
@@ -682,12 +774,14 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
 
 function EmptyState({
   hasDoc,
+  loading,
   error,
   recent,
   onOpenRecent,
   onPick
 }: {
   hasDoc: boolean
+  loading: string | null
   error: string | null
   recent: Array<{ path: string; name: string; page: number; at: number }>
   onOpenRecent: (path: string) => void
@@ -698,6 +792,20 @@ function EmptyState({
       <div className="empty">
         <h2 className="empty__title">无法打开这份文档</h2>
         <p className="empty__text">{error}</p>
+      </div>
+    )
+  }
+
+  /*
+   * 已经选了文件、但 pdf.js 还在解析（特别是大文件或加密文档）时，
+   * 不能继续显示「把 PDF 拖到这里」的欢迎页 —— 那会让人以为文档没打开、
+   * 刚点开就闪回首页。这里给一个明确的加载态。
+   */
+  if (hasDoc && !error) {
+    return (
+      <div className="empty" data-doc-loading="1">
+        <h2 className="empty__title">正在打开文档…</h2>
+        <p className="empty__text">{loading ?? '正在解析，请稍候'}</p>
       </div>
     )
   }

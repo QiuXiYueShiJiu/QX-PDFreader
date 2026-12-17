@@ -374,7 +374,7 @@ export function SelectionToolbar({
  * 便签编辑器
  * ============================================================ */
 
-/** 便签输入弹窗（点「便签」或页面空白后出现） */
+/** 便签输入小弹层：Ctrl+Enter 保存、Esc 取消；打开时自动聚焦并全选。 */
 export function NoteEditor({
   anchor,
   initial,

@@ -21,14 +21,18 @@ import { useEffect, useState } from 'react'
 import { FirstRunWizard } from './components/FirstRunWizard'
 import type { ReaderSettings } from '../../shared/types'
 
+/** 首启向导窗口根组件：加载设置 → 渲染向导 → 每次修改即落盘。 */
 export function OnboardingWindow() {
+  // settings 为 null 表示仍在读取，此时不渲染任何内容避免主题闪烁
   const [settings, setSettings] = useState<ReaderSettings | null>(null)
 
   useEffect(() => {
     void (async () => {
       try {
+        // 初始设置来自主进程磁盘上的配置（可能已是默认值）
         const s = await window.pdfApp.settings.get()
         setSettings(s)
+        // 把主题和布局挂到 <html> 上，CSS 变量会立刻作用于向导窗口
         document.documentElement.dataset.theme = s.theme
         document.documentElement.dataset.layout = s.themeLayout ?? 'normal'
       } catch (err) {
@@ -37,8 +41,10 @@ export function OnboardingWindow() {
     })()
   }, [])
 
+  /** 向导里任意一步修改：先更新本地状态与 DOM 属性，再通知主进程持久化。 */
   const onChange = async (patch: Partial<ReaderSettings>): Promise<void> => {
     setSettings((prev) => (prev ? { ...prev, ...patch } : prev))
+    // 主题/布局类改动即时反映到 DOM，让用户当场看到效果
     if (patch.theme) document.documentElement.dataset.theme = patch.theme
     if (patch.themeLayout) document.documentElement.dataset.layout = patch.themeLayout
     await window.pdfApp.settings.onboardingApply(patch)
@@ -48,6 +54,7 @@ export function OnboardingWindow() {
 
   return (
     <div className="frw-window">
+      {/* 向导组件本身无状态，设置与修改回调完全由本窗口托管 */}
       <FirstRunWizard settings={settings} onChange={onChange} />
     </div>
   )

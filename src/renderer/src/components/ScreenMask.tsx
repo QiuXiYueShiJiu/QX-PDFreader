@@ -81,6 +81,11 @@ function clampPointer(x: number, y: number): { x: number; y: number } {
 }
 
 
+/**
+ * 课堂辅助遮罩组件（聚光灯 / 黑屏 / 放大镜）。
+ * 全屏 canvas 按 maskMode 绘制遮罩与光圈/放大内容，跟踪指针并支持拖动与双指调半径；
+ * maskMode 为 off 时返回 null 不占任何资源。
+ */
 export function ScreenMask(): JSX.Element | null {
   const maskMode = useViewer((s) => s.maskMode)
   const canvasRef = useRef<HTMLCanvasElement>(null)

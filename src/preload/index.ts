@@ -10,7 +10,7 @@
  *   · 所有路径校验都在主进程做，渲染层传过来的路径不被信任
  */
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Annotation, OpenResult, ReaderSettings, RecentFile } from '@shared/types'
 import type {
   CompressPayload,
@@ -71,6 +71,45 @@ export interface ImageOpenMeta {
   height: number
   bytes: number
   openedAt: number
+}
+
+/* ---------- HTML 安装器 / 卸载器共享类型 ---------- */
+export interface InstallerProgress {
+  stage: string
+  percent?: number
+  text?: string
+  done?: number
+  total?: number
+}
+
+export interface InstallerInfo {
+  mode: 'installer' | 'uninstall'
+  appName: string
+  version: string
+  publisher: string
+  defaultDir: string
+  installDir: string
+  existing: boolean
+  platform: string
+}
+
+export interface InstallerInstallPayload {
+  targetDir: string
+  desktopShortcut: boolean
+  startMenuShortcut: boolean
+}
+
+export interface InstallerUninstallPayload {
+  keepUserData: boolean
+  feedback: string
+  contact: string
+}
+
+export interface InstallerResult {
+  ok: boolean
+  error?: string
+  path?: string
+  warnings?: string[]
 }
 
 /** 直接读一张图片时返回的信息 */
@@ -144,6 +183,7 @@ export interface ImagePickOptions {
   title?: string
 }
 
+/** 统一封装 ipcRenderer.invoke，返回主进程响应并保留泛型类型。 */
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(channel, ...args) as Promise<T>
 }
@@ -205,6 +245,30 @@ const api = {
     external: (filePath: string) => invoke<boolean>('pdf:open-external', filePath),
     /** 打开网址（PDF 里的 http/https 内链） */
     url: (url: string) => invoke<{ ok: boolean; error?: string }>('app:open-url', url)
+  },
+
+  /* ---------- 本地文件路径（拖放用） ---------- */
+  files: {
+    /**
+     * 取拖入的 File 对应的磁盘绝对路径。
+     * Electron 32 起移除了 File.path，必须走 webUtils；拿不到返回空串。
+     */
+    pathForFile: (file: File): string => {
+      try {
+        return webUtils.getPathForFile(file) || ''
+      } catch {
+        return ''
+      }
+    }
+  },
+
+  /* ---------- 分屏对比参考窗 ---------- */
+  compare: {
+    /** 选一份 PDF 给参考窗（只登记协议权限，不在主阅读区打开新标签） */
+    pick: () =>
+      invoke<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>('compare:pick'),
+    /** 登记一份已知路径的对比 PDF，让 pdf-file:// 协议放行 */
+    allow: (filePath: string) => invoke<boolean>('compare:allow', filePath)
   },
 
   /* ---------- 新建 ---------- */
@@ -287,6 +351,18 @@ const api = {
     toggleMaximize: () => invoke<boolean>('win:toggle-maximize'),
     close: () => invoke<void>('win:close'),
     isMaximized: () => invoke<boolean>('win:is-maximized'),
+    /** 进入 / 退出系统全屏（放映模式使用），返回设置后的实际状态 */
+    setFullscreen: (on: boolean) => invoke<boolean>('win:set-fullscreen', on),
+    /** 切换系统全屏，返回切换后的状态 */
+    toggleFullscreen: () => invoke<boolean>('win:toggle-fullscreen'),
+    /** 当前是否系统全屏 */
+    isFullscreen: () => invoke<boolean>('win:is-fullscreen'),
+    /** 订阅全屏状态变化（包含用户按 F11 / 系统手势退出全屏） */
+    onFullscreenChange: (handler: (fullscreen: boolean) => void): (() => void) => {
+      const listener = (_e: unknown, value: boolean): void => handler(Boolean(value))
+      ipcRenderer.on('win:fullscreen-changed', listener)
+      return () => ipcRenderer.removeListener('win:fullscreen-changed', listener)
+    },
     /**
      * 关闭确认流程：
      *   · 有未保存编辑时，主进程拦下 close 并发 'win:close-request'
@@ -406,6 +482,9 @@ const api = {
   orphanUninstallList: (): Promise<Array<{ root: string; key: string; displayName: string; installLocation: string }>> => invoke('app:orphan-uninstall-list'),
   orphanUninstallClean: (): Promise<Array<{ root: string; key: string; displayName: string; installLocation: string }>> => invoke('app:orphan-uninstall-clean'),
     rendererReady: (): Promise<boolean> => invoke('app:renderer-ready'),
+    /** 把文档拆到独立新窗口（启动新的同配置实例并定位到指定页） */
+    detachWindow: (filePath: string, page?: number): Promise<boolean> =>
+      invoke<boolean>('app:detach-window', filePath, page),
     /** 选一张图片当阅读区背景（主进程负责落盘到 userData） */
     pickBackground: () =>
       invoke<{ ok: boolean; path?: string; error?: string; canceled?: boolean }>(
@@ -633,6 +712,23 @@ const api = {
     pick: (options?: ImagePickOptions) => invoke<ImagePickResult>('img:pick', options ?? {}),
     pickFolder: () => invoke<ImagePickFolderResult>('img:pick-folder'),
     save: (payload: ImageSaveRequest) => invoke<ImageSaveResult>('img:save', payload)
+  },
+
+  /* ---------- HTML 安装器 / 卸载器 ---------- */
+  installer: {
+    info: () => invoke<InstallerInfo>('installer:info'),
+    pickDir: (current?: string) => invoke<string | null>('installer:pick-dir', current),
+    install: (payload: InstallerInstallPayload) => invoke<InstallerResult>('installer:install', payload),
+    uninstall: (payload: InstallerUninstallPayload) => invoke<InstallerResult>('installer:uninstall', payload),
+    launch: (exePath: string) => invoke<boolean>('installer:launch', exePath),
+    finish: () => invoke<void>('installer:finish'),
+    minimize: () => invoke<void>('installer:minimize'),
+    close: () => invoke<void>('installer:close'),
+    onProgress: (handler: (p: InstallerProgress) => void): (() => void) => {
+      const listener = (_e: unknown, value: InstallerProgress): void => handler(value)
+      ipcRenderer.on('installer:progress', listener)
+      return () => ipcRenderer.removeListener('installer:progress', listener)
+    }
   }
 }
 contextBridge.exposeInMainWorld('pdfApp', api)

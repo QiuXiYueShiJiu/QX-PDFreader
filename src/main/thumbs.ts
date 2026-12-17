@@ -25,7 +25,9 @@ import { join, normalize } from 'node:path'
 /** 缓存目录名（提供器里硬编码同一个名字，改这里要同步改 cs） */
 const CACHE_DIR_NAME = 'QiuxiPdfThumbs'
 
+/** 计算当前用户的缩略图缓存根目录（%LOCALAPPDATA%\QiuxiPdfThumbs）。 */
 export function thumbRoot(): string {
+  // 逐级回退保证在环境变量缺失时仍有可写目录
   const base =
     process.env.LOCALAPPDATA ??
     process.env.APPDATA ??
@@ -36,10 +38,12 @@ export function thumbRoot(): string {
 
 /** 缓存键：小写化 + 反斜杠统一的绝对路径 → SHA1 前 24 位十六进制 */
 export function thumbKey(filePath: string): string {
+  // Windows 路径不区分大小写且分隔符可能混用，先归一化再哈希
   const normalized = normalize(filePath).replace(/\//g, '\\').toLowerCase()
   return createHash('sha1').update(normalized, 'utf8').digest('hex').slice(0, 24)
 }
 
+/** 某个 PDF 对应的缓存 PNG 绝对路径。 */
 export function thumbPath(filePath: string): string {
   return join(thumbRoot(), `${thumbKey(filePath)}.png`)
 }
@@ -62,9 +66,11 @@ export function isThumbFresh(pngPath: string, sourcePath: string): boolean {
  */
 export function saveThumb(filePath: string, dataUrl: string): string | null {
   try {
+    // 只接受 PNG dataURL，避免把任意 data 写进缓存目录
     const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim())
     if (!match) return null
     const buf = Buffer.from(match[1], 'base64')
+    // 过小的图片多半是空画布/损坏数据，直接丢弃
     if (buf.length < 64) return null
     const dir = thumbRoot()
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })

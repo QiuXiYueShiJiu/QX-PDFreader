@@ -120,6 +120,10 @@ export async function exportNow(): Promise<ExportOutcome | null> {
   return exporter()
 }
 
+/**
+ * 安装关闭守卫的脏标记同步：启动时推送一次，并在 exportDirty 变化时通知主进程
+ * （主进程据此决定关闭窗口时是否需要拦截）。返回取消订阅函数。
+ */
 export function installCloseGuard(): () => void {
   const push = (dirty: boolean): void => {
     window.pdfApp?.doc.setDirty(dirty)

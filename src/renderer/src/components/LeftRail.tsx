@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { useViewer } from '../store'
 
-/** 左侧条上的一个工具按钮 */
+/** 左侧条单个工具按钮：大图标 + 中文小标签，支持选中态与禁用态。 */
 function RailButton({
   icon,
   label,
@@ -57,6 +57,10 @@ function RailButton({
   )
 }
 
+/**
+ * 左侧竖排批注工具条：批注/橡皮/撤销/重做/清空 + 页面导航/搜索入口。
+ * 所有按钮状态都直接从 store 派生，避免多入口状态不一致。
+ */
 export function LeftRail(): JSX.Element {
   const hasDoc = useViewer((s) => s.filePath !== '')
   const drawMode = useViewer((s) => s.drawMode)
@@ -97,6 +101,7 @@ export function LeftRail(): JSX.Element {
    *   eraserMode 还留着 true，于是指针分支仍在擦除、
    *   而工具栏三个按钮全灭，完全看不出当前状态。
    */
+  /** 点击批注按钮：未激活时开启画笔并关闭橡皮；已激活时回到漫游态。 */
   const activatePen = (): void => {
     if (drawMode && !eraserMode) {
       setRoam()
@@ -106,6 +111,7 @@ export function LeftRail(): JSX.Element {
     setDrawMode(true)
   }
 
+  /** 点击橡皮按钮：未激活时开启橡皮（同时开启 drawMode）；已激活时回到漫游态。 */
   const activateEraser = (): void => {
     if (drawMode && eraserMode) {
       setRoam()

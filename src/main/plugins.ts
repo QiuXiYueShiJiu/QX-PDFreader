@@ -129,14 +129,17 @@ const ALLOWED_PERMISSIONS: PluginPermission[] = [
   'settings.write'
 ]
 
+/** 插件安装根目录（userData/plugins）。 */
 function pluginsRoot(): string {
   return join(app.getPath('userData'), 'plugins')
 }
 
+/** 插件启用状态文件路径（userData/plugins.json）。 */
 function statePath(): string {
   return join(app.getPath('userData'), 'plugins.json')
 }
 
+/** 读取启用/停用状态表；文件缺失或损坏时返回空表。 */
 function readState(): PluginState {
   try {
     const raw = JSON.parse(readFileSync(statePath(), 'utf8')) as PluginState
@@ -146,6 +149,7 @@ function readState(): PluginState {
   }
 }
 
+/** 持久化启用/停用状态表（写失败只记日志，不打断主流程）。 */
 function writeState(state: PluginState): void {
   try {
     mkdirSync(app.getPath('userData'), { recursive: true })
@@ -330,6 +334,9 @@ export function installFromArchive(archivePath: string): InstallResult {
   return { ok: true, plugin: installed }
 }
 
+/**
+ * 卸载指定插件：校验 id 合法性 → 递归删除插件目录 → 清理启用状态并重载命令表。
+ */
 export function uninstall(pluginId: string): { ok: boolean; error?: string } {
   /*
    * ★ 2026-11-09 安全审计 P0：这里以前直接 join 后 rmSync，没有校验 id。
@@ -358,6 +365,7 @@ export function uninstall(pluginId: string): { ok: boolean; error?: string } {
   return { ok: true }
 }
 
+/** 持久化插件的启用/停用状态（仅接受合法 id，实际启停由 broker 负责）。 */
 export function setEnabled(pluginId: string, enabled: boolean): { ok: boolean } {
   /* 与 uninstall 同一条规则：id 形态不合法就绝不写进 state */
   if (!PLUGIN_ID_RE.test(pluginId)) return { ok: false }
@@ -398,6 +406,7 @@ export function loadPlugins(): void {
   }
 }
 
+/** 启动单个已装插件：读取并校验 manifest → 启动宿主进程；失败记入插件错误状态。 */
 async function startOne(plugin: InstalledPlugin, token: number): Promise<void> {
   try {
     const manifestRaw = readFileSync(join(plugin.dir, 'manifest.json'), 'utf8')
@@ -515,6 +524,10 @@ const PLUGIN_INDEX_SOURCES: Record<'github' | 'mirror', string> = {
   mirror: 'https://xn--6rso4u4lc86ad09c.top/contact/plugins-index.php'
 }
 
+/**
+ * 拉取插件库清单：按 prefer 决定先问 GitHub 还是镜像站，失败自动回退另一个源。
+ * 返回解析后的条目数组；两个源都失败时 ok=false 并带错误原因。
+ */
 export async function fetchPluginIndex(
   prefer: 'github' | 'mirror' = 'github'
 ): Promise<{ ok: boolean; items: PluginIndexItem[]; source?: string; error?: string }> {
@@ -522,8 +535,21 @@ export async function fetchPluginIndex(
   let lastError = ''
   for (const key of order) {
     try {
-      /* Electron 的 net.fetch 不吃 cache 选项；缓存靠地址里的时间戳参数旁路 */
-      const res = await net.fetch(`${PLUGIN_INDEX_SOURCES[key]}${PLUGIN_INDEX_SOURCES[key].includes('?') ? '&' : '?'}t=${Date.now()}`)
+      /*
+       * 每个源最多等 6 秒：GitHub raw 在部分网络下会一直挂着不返回，
+       * 没有超时插件商店就一直停在「加载中」，镜像兜底也永远轮不到。
+       */
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 6000)
+      let res: Response
+      try {
+        res = await net.fetch(
+          `${PLUGIN_INDEX_SOURCES[key]}${PLUGIN_INDEX_SOURCES[key].includes('?') ? '&' : '?'}t=${Date.now()}`,
+          { signal: controller.signal }
+        )
+      } finally {
+        clearTimeout(timer)
+      }
       if (!res.ok) {
         lastError = `${key} 返回 HTTP ${res.status}`
         continue
@@ -634,7 +660,15 @@ export function registerPluginIpc(): void {
       return { ok: false, error: `不接受来自 ${host || '未知地址'} 的安装包` }
     }
     try {
-      const res = await net.fetch(url)
+      /* 下载给 20 秒超时：源站被墙时快速失败，界面不会一直卡在「安装中」 */
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 20000)
+      let res: Response
+      try {
+        res = await net.fetch(url, { signal: controller.signal })
+      } finally {
+        clearTimeout(timer)
+      }
       if (!res.ok) return { ok: false, error: `下载失败：HTTP ${res.status}` }
       const declared = Number(res.headers.get('content-length') ?? 0) || 0
       if (declared > 32 * 1024 * 1024) {

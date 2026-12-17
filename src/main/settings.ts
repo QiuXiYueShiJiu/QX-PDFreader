@@ -16,6 +16,7 @@ import type { Annotation, ReaderSettings, RecentFile } from '@shared/types'
 
 let cache: ReaderSettings | null = null
 
+/** 取并确保 userData 目录下的文件路径（目录不存在时自动创建）。 */
 function userFile(name: string): string {
   const dir = app.getPath('userData')
   mkdirSync(dir, { recursive: true })
@@ -70,6 +71,7 @@ export function getSettings(): ReaderSettings {
   return cache
 }
 
+/** 合并写入部分设置（立即更新内存缓存并落盘 settings.json），返回合并后的完整设置。 */
 export function patchSettings(patch: Partial<ReaderSettings>): ReaderSettings {
   const next = mergeSettings({ ...getSettings(), ...patch })
   cache = next
@@ -104,12 +106,14 @@ export function pushRecent(entry: { path: string; name: string; page: number }):
 
 type PositionMap = Record<string, { page: number; at: number }>
 
+/** 读取某份文档上次阅读到的页码；没有记录或数据非法时返回 null。 */
 export function readLastPosition(filePath: string): number | null {
   const map = readJson<PositionMap>(userFile('positions.json'), {})
   const hit = map[filePath]
   return hit && Number.isFinite(hit.page) ? hit.page : null
 }
 
+/** 记录某份文档的阅读页码并落盘（仅保留最近 200 份）。 */
 export function writeLastPosition(filePath: string, page: number): boolean {
   const map = readJson<PositionMap>(userFile('positions.json'), {})
   map[filePath] = { page, at: Date.now() }

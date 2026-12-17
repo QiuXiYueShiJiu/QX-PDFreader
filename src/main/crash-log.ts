@@ -45,6 +45,7 @@ export function crashLogPath(): string {
   }
 }
 
+/** 日志超过体积上限时轮转为 crash.log.prev，保留最近一份历史。 */
 function rotateIfNeeded(): void {
   try {
     if (!existsSync(logPath)) return
@@ -82,6 +83,7 @@ export function initCrashLog(): string {
   }
 }
 
+/** 追加写入崩溃日志并累计字节数（任何 IO 失败都吞掉，不影响主功能）。 */
 function append(file: string, text: string): void {
   try {
     appendFileSync(file, text, 'utf8')

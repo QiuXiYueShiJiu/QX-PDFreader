@@ -40,6 +40,7 @@ export const ASSOC_EXTS = [
   '.tiff'
 ] as const
 
+/** 同步调用 reg.exe 修改注册表（失败静默，例如删除不存在的键）。 */
 function reg(args: string[]): void {
   try {
     execFileSync('reg.exe', args, { stdio: 'ignore', windowsHide: true })
@@ -62,6 +63,7 @@ function currentDefault(ext: string): string {
     return ''
   }
 }
+/** 向指定注册表键写入一个 REG_SZ 值。 */
 function setValue(key: string, name: string, value: string): void {
   reg(['add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
 }
@@ -85,6 +87,8 @@ function notifyShell(): void {
  * 传空数组 = 撤销：把 `.ext` 的默认值和 UserChoice 都删掉，交还给系统默认。
  */
 export function applyAssociations(exts: string[]): { ok: boolean; applied: string[]; error?: string } {
+  /* Windows 注册表（reg.exe）专用；Linux/macOS 上直接返回空结果，避免 spawn 失败 */
+  if (process.platform !== 'win32') return { ok: false, applied: [], error: '当前系统不支持修改文件关联' }
   const wanted = ASSOC_EXTS.filter((e) => exts.includes(e))
   const exe = process.execPath
 
@@ -154,9 +158,14 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
  * 但开发态下 execPath 是 electron.exe，不加参数会起个空白窗口。
  */
 export function setAutoStart(enabled: boolean): { ok: boolean; error?: string } {
+  if (process.platform !== 'win32') return { ok: false, error: '当前系统不支持 Windows 开机自启' }
   try {
     if (enabled) {
-      reg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', `"${app.getPath('exe')}" --hidden`, '/f'])
+      /*
+       * --background：隐藏启动（开机自启），但保留后台节流；
+       * 不要用 --hidden（那是自动化测试专用，会关闭节流一直全速跑）。
+       */
+      reg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', `"${app.getPath('exe')}" --background`, '/f'])
     } else {
       reg(['delete', RUN_KEY, '/v', RUN_VALUE, '/f'])
     }
@@ -168,6 +177,7 @@ export function setAutoStart(enabled: boolean): { ok: boolean; error?: string } 
 
 /** 当前开机自启是否开着（读注册表，不靠设置文件猜） */
 export function isAutoStartOn(): boolean {
+  if (process.platform !== 'win32') return false
   try {
     execFileSync('reg.exe', ['query', RUN_KEY, '/v', RUN_VALUE], { stdio: 'ignore', windowsHide: true })
     return true

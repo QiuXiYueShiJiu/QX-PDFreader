@@ -3,6 +3,7 @@
 
 import type { ReaderSettings, ThemeMode, ThemePackDefaults, ThemePackId } from './types'
 
+/** 设置结构版本号（用于后续迁移判断）。 */
 export const SETTINGS_VERSION = 1
 
 /**
@@ -154,6 +155,8 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
    * 需要时仍可从工具栏打开。
    */
   showRightPanel: false,
+  /* 低配置模式：默认关；老旧机器可在设置里打开 */
+  performanceMode: false,
   uiScale: 1.15,
   enableShortcuts: true,
   /* 默认不抢别人的默认程序：用户勾了才写注册表 */
@@ -189,15 +192,18 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   marketSource: 'github' as const
 }
 
+/** 深拷贝一份默认设置，避免调用方修改默认对象本身。 */
 export function cloneDefaults(): ReaderSettings {
   return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as ReaderSettings
 }
 
+/** 数值夹紧到 [min, max]；非有限数返回下限。 */
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
   return Math.min(max, Math.max(min, value))
 }
 
+/** 背景压暗程度的专用夹紧：范围 0~0.85。 */
 function clamp01(value: number): number {
   return clamp(value, 0, 0.85)
 }
@@ -262,6 +268,8 @@ export function mergeSettings(raw: unknown): ReaderSettings {
     recentLimit: Number.isFinite(input.recentLimit) ? Number(input.recentLimit) : base.recentLimit,
     showSidebar: typeof input.showSidebar === 'boolean' ? input.showSidebar : base.showSidebar,
     showRightPanel: typeof input.showRightPanel === 'boolean' ? input.showRightPanel : base.showRightPanel,
+    performanceMode:
+      typeof input.performanceMode === 'boolean' ? input.performanceMode : base.performanceMode,
     uiScale: Number.isFinite(input.uiScale) ? Number(input.uiScale) : base.uiScale,
     enableShortcuts:
       typeof input.enableShortcuts === 'boolean' ? input.enableShortcuts : base.enableShortcuts,

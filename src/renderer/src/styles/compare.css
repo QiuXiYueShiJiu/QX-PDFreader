@@ -102,8 +102,13 @@
   cursor: pointer;
 }
 
-.compare-pane__btn:hover {
+.compare-pane__btn:hover:not(:disabled) {
   background: rgb(var(--accent) / 0.12);
+}
+
+.compare-pane__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .compare-pane__page {
@@ -115,6 +120,7 @@
 }
 
 .compare-pane__scroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;

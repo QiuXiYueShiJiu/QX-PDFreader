@@ -65,6 +65,7 @@ export interface StrokePayload {
   d: number[][]
 }
 
+/** 笔迹序列化格式版本与固定前缀（解析时先识别前缀再按版本解码）。 */
 export const STROKE_VERSION = 2
 export const STROKE_PREFIX = '[笔迹]'
 
@@ -665,6 +666,10 @@ export const PreviewInk = forwardRef<
   const bitmapW = Math.max(1, Math.round(baseWidth * dpr * INK_SUPERSAMPLE))
   const bitmapH = Math.max(1, Math.round(baseHeight * dpr * INK_SUPERSAMPLE))
 
+  /* 重绘合并到每帧一次：高频 pointermove 时避免每个点都全量重绘整条笔迹 */
+  const rafRef = useRef<number | null>(null)
+  const dirtyRef = useRef(false)
+
   /** 重绘当前这一笔 */
   const redraw = useCallback((): void => {
     const canvas = canvasRef.current
@@ -686,16 +691,35 @@ export const PreviewInk = forwardRef<
     paintStroke(ctx, pointsRef.current, width, color)
   }, [bitmapW, bitmapH, baseWidth, width, color])
 
+  /** 安排到下一帧重绘（同一帧内多次 drawMore 只画一次，且原地追加点不复制数组） */
+  const scheduleRedraw = useCallback((): void => {
+    dirtyRef.current = true
+    if (rafRef.current !== null) return
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null
+      if (!dirtyRef.current) return
+      dirtyRef.current = false
+      redraw()
+    })
+  }, [redraw])
+
   /* 暴露命令式接口给父组件 */
   useImperativeHandle(
     ref,
     () => ({
       drawMore: (more) => {
         if (more.length === 0) return
-        pointsRef.current = [...pointsRef.current, ...more]
-        redraw()
+        /* 原地追加，避免大笔迹时每个事件都复制整个点数组 */
+        for (const point of more) pointsRef.current.push(point)
+        scheduleRedraw()
       },
       clear: () => {
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current)
+          rafRef.current = null
+        }
+        dirtyRef.current = false
+        /* 直接用新数组，避免与 initialPoints 共享引用被后续 push 改到 */
         pointsRef.current = []
         const canvas = canvasRef.current
         const ctx = canvas?.getContext('2d')
@@ -705,7 +729,7 @@ export const PreviewInk = forwardRef<
         }
       }
     }),
-    [redraw]
+    [redraw, scheduleRedraw]
   )
 
   /*
@@ -714,9 +738,19 @@ export const PreviewInk = forwardRef<
    * 不触发 React，这正是性能提升的来源。
    */
   useEffect(() => {
-    pointsRef.current = initialPoints
+    pointsRef.current = [...initialPoints]
     redraw()
   }, [initialPoints, redraw])
+
+  /* 卸载时取消尚未执行的重绘帧 */
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    }
+  }, [])
 
   return (
     <canvas

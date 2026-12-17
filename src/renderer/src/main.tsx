@@ -63,6 +63,10 @@ import './styles/first-run.css'
 import './styles/market.css'
 /* 布局包放最后：它只写结构，需要能覆盖前面各主题对圆角/高度的设定 */
 import './styles/layout-office.css'
+/* 沉浸模式（放映/阅读）、底部编辑选项条与低配置模式（26B1V01） */
+import './styles/immersive.css'
+/* HTML 安装器 / 卸载器界面（26B1V02） */
+import './styles/installer.css'
 
 /*
  * ---------- 自动化测试挂钩 ----------
@@ -187,8 +191,25 @@ function hookErrorReporting(): void {
   })
 }
 
+/** 渲染进程入口：按启动模式选择挂载向导窗口、缩略图任务或主应用。 */
 async function bootstrap(): Promise<void> {
   const api = window.pdfApp
+
+  /*
+   * HTML 安装器 / 卸载器模式：主进程安装包解压后或已安装程序带 --uninstall
+   * 启动时，窗口 URL 带 ?mode=installer|uninstall。这里直接挂载独立界面，
+   * 不初始化阅读器的 store / 文件 / 缩略图逻辑。
+   */
+  const uiMode = new URLSearchParams(window.location.search).get('mode')
+  if (uiMode === 'installer' || uiMode === 'uninstall') {
+    const { InstallerUI } = await import('./InstallerUI')
+    createRoot(rootEl).render(
+      <StrictMode>
+        <InstallerUI mode={uiMode} />
+      </StrictMode>
+    )
+    return
+  }
 
   if (onboardingMode) {
     const { OnboardingWindow } = await import('./OnboardingWindow')
@@ -238,6 +259,11 @@ async function bootstrap(): Promise<void> {
       busy = true
       void (async () => {
         try {
+          /*
+           * 延后到首屏画完之后再做：缩略图要再解析一次 PDF、渲染一页，
+           * 跟正文抢 worker/CPU 会明显拖慢「打开文件到看见第一页」。
+           */
+          await new Promise((resolve) => setTimeout(resolve, 1800))
           if (await api.thumb.fresh(path)) return
           const { renderThumbDataUrl } = await import('./thumb')
           const dataUrl = await renderThumbDataUrl(path, 512)

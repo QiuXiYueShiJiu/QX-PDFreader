@@ -26,6 +26,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { openPdfForTools } from '../../pdf-tools'
 import { runTask, fileName, type TaskApi } from './shared'
 
+/** 页面四边裁剪量（单位：PDF 点） */
 interface CropMargins {
   left: number
   top: number
@@ -33,6 +34,7 @@ interface CropMargins {
   bottom: number
 }
 
+/** 页面列表项：描述输出 PDF 中一页的来源与变换参数 */
 interface Entry {
   id: string
   /** 源 PDF 路径（空白页为空串） */
@@ -51,22 +53,31 @@ interface Entry {
   blank?: boolean
 }
 
+/** 自增序号用于生成稳定的条目 id（不参与最终输出）。 */
 let entrySeq = 0
 const newId = (): string => `pg-${(entrySeq += 1)}`
 
+/** 缩略图目标宽度（像素） */
 const THUMB_WIDTH = 104
 /** 缩略图渲染并发（隐藏窗口下也不至于把主线程拖垮） */
 const THUMB_CONCURRENCY = 3
 
+/** 全零裁剪边距，表示该页不裁剪。 */
 function zeroMargins(): CropMargins {
   return { left: 0, top: 0, right: 0, bottom: 0 }
 }
 
+/** 是否设置了任意一边的裁剪量。 */
 function hasCrop(entry: Entry): boolean {
   const m = entry.cropMargins
   return m.left > 0 || m.top > 0 || m.right > 0 || m.bottom > 0
 }
 
+/**
+ * 整理页面分区。
+ * entries 是唯一数据源：拖动/旋转/删除/插页都只修改这份列表，
+ * 点击保存时才把列表映射成主进程 adv:pages 的参数。
+ */
 export function PagesSection({
   task,
   currentDoc
@@ -74,20 +85,29 @@ export function PagesSection({
   task: TaskApi
   currentDoc: string
 }): JSX.Element {
+  // 源文件、当前页面列表、选中条目集合、加载/拖拽/错误状态
   const [source, setSource] = useState(currentDoc)
   const [entries, setEntries] = useState<Entry[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(false)
+  // 正在被拖拽的条目 id（用于样式与放置判定）
   const [dragId, setDragId] = useState<string | null>(null)
+  // 裁剪表单输入（应用到选中页之前只是草稿）
   const [crop, setCrop] = useState<CropMargins>(zeroMargins())
+  // 页面默认尺寸，用于插入空白页
   const [pageSize, setPageSize] = useState({ width: 595.28, height: 841.89 })
   const [error, setError] = useState<string | null>(null)
+  // Shift 连选时的上一次点击条目
   const lastClickedRef = useRef<string | null>(null)
 
+  // 多源 PDF 文档缓存（从其它 PDF 插页时会有多个来源）
   const docsRef = useRef(new Map<string, PDFDocumentProxy>())
+  // 组件是否仍挂载：异步缩略图回调据此提前退出
   const aliveRef = useRef(true)
+  // 正在渲染缩略图的条目 id，避免并发重复渲染
   const renderingRef = useRef(new Set<string>())
 
+  // 挂载/卸载生命周期：卸载时销毁所有缓存的 pdf.js 文档
   useEffect(() => {
     aliveRef.current = true
     return () => {
@@ -97,6 +117,7 @@ export function PagesSection({
     }
   }, [])
 
+  /** 从缓存取文档，没有则打开并缓存。 */
   const ensureDoc = useCallback(async (filePath: string): Promise<PDFDocumentProxy> => {
     const cached = docsRef.current.get(filePath)
     if (cached) return cached
@@ -108,10 +129,13 @@ export function PagesSection({
   /** 逐张渲染缩略图：只渲染还空着的条目，并发 3 张 */
   const renderThumbs = useCallback(
     async (list: Entry[]): Promise<void> => {
+      // 空白页与已有缩略图的条目跳过
       const queue = list.filter((entry) => !entry.blank && !entry.thumb)
+      // 每个 worker 循环从共享队列取任务，实现固定并发
       const worker = async (): Promise<void> => {
         while (queue.length > 0) {
           const entry = queue.shift()
+          // 组件已卸载或队列项失效则立即退出
           if (!entry || !aliveRef.current) return
           if (entry.thumb || renderingRef.current.has(entry.id)) continue
           renderingRef.current.add(entry.id)
@@ -126,6 +150,7 @@ export function PagesSection({
             canvas.height = Math.max(1, Math.round(viewport.height))
             const ctx = canvas.getContext('2d')
             if (ctx) {
+              // 铺白底后渲染为 JPEG 缩略图
               ctx.fillStyle = '#ffffff'
               ctx.fillRect(0, 0, canvas.width, canvas.height)
               const renderTask = page.render({ canvasContext: ctx, viewport })
@@ -134,6 +159,7 @@ export function PagesSection({
               const rotate = page.rotate
               page.cleanup()
               if (!aliveRef.current) return
+              // 回填缩略图；首次渲染时同步带入原始 /Rotate 角度
               setEntries((prev) =>
                 prev.map((item) =>
                   item.id === entry.id
@@ -159,8 +185,10 @@ export function PagesSection({
     [ensureDoc]
   )
 
+  /** 根据源文档页数生成初始条目列表（每页一条）。 */
   const buildEntries = useCallback(async (filePath: string): Promise<Entry[]> => {
     const doc = await ensureDoc(filePath)
+    // 取第一页尺寸作为空白页/默认页面尺寸
     const first = await doc.getPage(1)
     const viewport = first.getViewport({ scale: 1, rotation: 0 })
     setPageSize({ width: viewport.width, height: viewport.height })
@@ -180,6 +208,7 @@ export function PagesSection({
     return list
   }, [ensureDoc])
 
+  /** 载入（或重新载入）一份 PDF：重建列表、清空选择并后台渲染缩略图。 */
   const load = useCallback(
     async (filePath: string): Promise<void> => {
       if (!filePath) return
@@ -199,16 +228,19 @@ export function PagesSection({
     [buildEntries, renderThumbs]
   )
 
+  // 当前文档变化时补全初始源文件
   useEffect(() => {
     setSource((prev) => prev || currentDoc)
   }, [currentDoc])
 
+  // 源文件变化触发重新载入
   useEffect(() => {
     if (source) void load(source)
   }, [source, load])
 
   /* ---------- 选择 ---------- */
 
+  /** 点击条目切换选中；按住 Shift 时从上次点击项连续选中到当前项。 */
   const toggleSelect = (id: string, shiftKey: boolean): void => {
     const index = entries.findIndex((entry) => entry.id === id)
     if (index < 0) return
@@ -219,6 +251,7 @@ export function PagesSection({
     setSelected((prev) => {
       const next = new Set(prev)
       if (shiftKey && lastIndex >= 0) {
+        // 区间选择：两端取 min/max 后逐个加入
         const [from, to] = [Math.min(index, lastIndex), Math.max(index, lastIndex)]
         for (let i = from; i <= to; i += 1) next.add(entries[i].id)
       } else if (next.has(id)) {
@@ -232,10 +265,12 @@ export function PagesSection({
   }
 
   const selectedIds = useMemo(() => Array.from(selected), [selected])
+  /** 操作目标：有选中就作用于选中条目，否则作用于全部条目。 */
   const targetIds = (): string[] => (selectedIds.length > 0 ? selectedIds : entries.map((e) => e.id))
 
   /* ---------- 页面操作 ---------- */
 
+  /** 把目标页面旋转 delta 度（自动归一化到 0–359），并标记为用户手动旋转。 */
   const rotate = (delta: number): void => {
     const ids = new Set(targetIds())
     setEntries((prev) =>
@@ -251,6 +286,7 @@ export function PagesSection({
     )
   }
 
+  /** 从输出列表移除选中的页面（仅修改列表，不立即写盘）。 */
   const removeSelected = (): void => {
     if (selectedIds.length === 0) return
     const ids = new Set(selectedIds)
@@ -258,6 +294,7 @@ export function PagesSection({
     setSelected(new Set())
   }
 
+  /** 插入一张空白页：默认追加到末尾；afterSelection=true 时插到最后一个选中页之后。 */
   const insertBlank = (afterSelection: boolean): void => {
     const blank: Entry = {
       id: newId(),
@@ -271,6 +308,7 @@ export function PagesSection({
     }
     setEntries((prev) => {
       if (!afterSelection || selectedIds.length === 0) return [...prev, blank]
+      // 以最后一个选中项为锚点插入其后
       const lastId = selectedIds[selectedIds.length - 1]
       const at = prev.findIndex((entry) => entry.id === lastId)
       if (at < 0) return [...prev, blank]
@@ -278,9 +316,11 @@ export function PagesSection({
       next.splice(at + 1, 0, blank)
       return next
     })
+    // 插入后自动选中空白页，方便继续操作
     setSelected(new Set([blank.id]))
   }
 
+  /** 弹出文件框选择另一份 PDF，把它的全部页面追加到当前列表末尾。 */
   const insertFromPdf = async (): Promise<void> => {
     const picked = await window.pdfApp.tools.pickPdfs()
     if (picked.length === 0) return
@@ -310,6 +350,7 @@ export function PagesSection({
 
   /* ---------- 拖拽排序 ---------- */
 
+  /** 把 fromId 条目移动到 toId 条目的位置（相邻元素间重排）。 */
   const moveEntry = (fromId: string, toId: string): void => {
     if (fromId === toId) return
     setEntries((prev) => {
@@ -323,6 +364,7 @@ export function PagesSection({
     })
   }
 
+  /** 拖到空白区域时把条目移动到列表最后。 */
   const moveToEnd = (id: string): void => {
     setEntries((prev) => {
       const from = prev.findIndex((entry) => entry.id === id)
@@ -336,6 +378,7 @@ export function PagesSection({
 
   /* ---------- 裁剪 ---------- */
 
+  /** 把裁剪表单的数值写入全部选中条目（保存时生效）。 */
   const applyCrop = (): void => {
     if (selectedIds.length === 0) {
       task.setFeedback({ kind: 'error', text: '请先选择要裁剪的页面' })
@@ -353,6 +396,7 @@ export function PagesSection({
 
   /* ---------- 应用 ---------- */
 
+  /** 读取某页原始尺寸并减去边距，得到裁剪后的矩形与宽高。 */
   const computeCrop = async (
     entry: Entry
   ): Promise<(CropMargins & { width: number; height: number }) | undefined> => {
@@ -360,17 +404,23 @@ export function PagesSection({
     const doc = await ensureDoc(entry.sourcePath)
     const page = await doc.getPage(entry.index + 1)
     const viewport = page.getViewport({ scale: 1, rotation: 0 })
+    // 至少保留 1pt，避免用户输入过大导致零/负尺寸
     const width = Math.max(1, viewport.width - entry.cropMargins.left - entry.cropMargins.right)
     const height = Math.max(1, viewport.height - entry.cropMargins.top - entry.cropMargins.bottom)
     page.cleanup()
     return { ...entry.cropMargins, width, height }
   }
 
+  /**
+   * 保存结果：onlySelected=true 只输出选中页，否则输出整个 entries 列表。
+   * 组装参数交给主进程 adv:pages 生成新 PDF。
+   */
   const apply = async (onlySelected: boolean): Promise<void> => {
     if (!source) {
       task.setFeedback({ kind: 'error', text: '请先选择源 PDF' })
       return
     }
+    // 只输出选中页时按当前列表顺序过滤，保证输出顺序与界面一致
     const list = onlySelected
       ? entries.filter((entry) => selectedIds.includes(entry.id))
       : entries
@@ -385,6 +435,7 @@ export function PagesSection({
       async () => {
         const pages = await Promise.all(
           list.map(async (entry) => {
+            // 空白页：不带源路径，让主进程按 pageSize 生成
             if (entry.blank) {
               return { index: -1, rotation: 0, blankSize: { ...pageSize } }
             }

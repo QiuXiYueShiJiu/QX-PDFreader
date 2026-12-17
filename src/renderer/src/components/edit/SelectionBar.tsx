@@ -60,6 +60,11 @@ interface SelectionBarProps {
   onCancel: () => void
 }
 
+/**
+ * 「选择」工具下的选区工具条组件。
+ * 默认显示一行按钮（复制/改文字/格式/高亮/下划线/取消），点击后在原地展开
+ * 改文字或格式面板；换选区时自动收起面板。
+ */
 export function SelectionBar({
   anchor,
   onCopy,

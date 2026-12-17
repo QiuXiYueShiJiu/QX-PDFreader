@@ -22,18 +22,29 @@ import { useViewer } from '../store'
  * 不需要为声明单独维护一套配色。
  */
 export function DisclaimerToast(): JSX.Element | null {
+  const ready = useViewer((s) => s.settingsReady)
   const hidden = useViewer((s) => s.settings.disclaimerHidden)
   const dismissed = useViewer((s) => s.disclaimerDismissed)
   const dismissDisclaimer = useViewer((s) => s.dismissDisclaimer)
   const patchSettings = useViewer((s) => s.patchSettings)
   const [muted, setMuted] = useState(false)
+  const [closing, setClosing] = useState(false)
 
+  // 等设置读回来再决定显不显示，避免已勾过「不再提示」时首帧闪一下；
   // 勾过「不再提示」或本次已关掉，就直接不渲染
-  if (hidden || dismissed) return null
+  if (!ready || hidden || dismissed) return null
 
+  /** 关闭提示：勾了「不再提示」先等持久化完成再收起，防止关太快丢掉写入。 */
   const close = (): void => {
-    if (muted) void patchSettings({ disclaimerHidden: true })
-    dismissDisclaimer()
+    if (closing) return
+    setClosing(true)
+    void (async () => {
+      try {
+        if (muted) await patchSettings({ disclaimerHidden: true })
+      } finally {
+        dismissDisclaimer()
+      }
+    })()
   }
 
   return (

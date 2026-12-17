@@ -1,0 +1,569 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright 2026 秋夕月拾旧
+
+/**
+ * HTML 安装器 / 卸载器模式（26B1V02）。
+ *
+ * ── 运行方式 ────────────────────────────────────────────────
+ *   · 安装：自制 NSIS 引导外壳（只负责解压与拉起，不显示任何界面）把
+ *     win-unpacked 解到临时目录后，以 `--installer-mode --source=<临时目录>`
+ *     启动本程序；窗口加载渲染层的安装页面（HTML/CSS/JS）。
+ *   · 卸载：卸载注册表项的 UninstallString 指向
+ *     `秋夕-PDF阅读器.exe --uninstall`；非管理员时用 PowerShell RunAs
+ *     以 `--uninstall-elevated` 重新拉起自己。
+ *
+ * ── 为什么安装器就是主程序本身 ──────────────────────────────
+ *   不用再塞第二套 Electron 运行时（那会让安装包多出约 100MB），
+ *   界面也复用同一份 Chromium 与渲染层；安装/卸载 IPC 只在这个分支注册。
+ */
+
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { dirname, join, normalize, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { request as httpsRequest } from 'node:https'
+
+const execFileAsync = promisify(execFile)
+
+const APP_NAME = '秋夕-PDF阅读器'
+const PUBLISHER = '秋夕月拾旧'
+const EXE_NAME = '秋夕-PDF阅读器.exe'
+const DEFAULT_INSTALL_DIR = 'C:\\Program Files\\QXClass\\PDFreader'
+const UNINSTALL_KEY = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QX-PDFreader'
+const FEEDBACK_URL = 'https://xn--6rso4u4lc86ad09c.top/contact/uninstall-feedback.php'
+
+export interface InstallerModeOptions {
+  uninstall: boolean
+  uninstallElevated: boolean
+  source: string
+}
+
+interface Progress {
+  stage: string
+  percent?: number
+  text?: string
+  done?: number
+  total?: number
+}
+
+let installerWindow: BrowserWindow | null = null
+let busy = false
+
+/** 读取展示型版本号（26B1V02）：package.json.buildVersion 优先，兼容 build-info.json */
+function displayVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')) as {
+      buildVersion?: string
+      version?: string
+    }
+    if (pkg.buildVersion) return String(pkg.buildVersion)
+    if (pkg.version) return String(pkg.version)
+  } catch {
+    /* 继续尝试 build-info */
+  }
+  try {
+    const info = JSON.parse(readFileSync(join(process.resourcesPath, 'build-info.json'), 'utf8')) as {
+      buildVersion?: string
+      version?: string
+    }
+    return String(info.buildVersion ?? info.version ?? '')
+  } catch {
+    return ''
+  }
+}
+
+function sendProgress(p: Progress): void {
+  if (installerWindow && !installerWindow.isDestroyed()) {
+    installerWindow.webContents.send('installer:progress', p)
+  }
+}
+
+/** 递归列出源目录里的全部文件（相对路径），用于复制与进度统计 */
+async function listFiles(root: string, prefix = ''): Promise<string[]> {
+  const out: string[] = []
+  const entries = await readdir(join(root, prefix), { withFileTypes: true })
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}\\${entry.name}` : entry.name
+    if (entry.isDirectory()) out.push(...(await listFiles(root, rel)))
+    else if (entry.isFile()) out.push(rel)
+  }
+  return out
+}
+
+/** 异步执行 reg.exe；失败静默返回 false（注册表写入/删除都容忍单项失败） */
+async function reg(args: string[]): Promise<boolean> {
+  try {
+    await execFileAsync('reg.exe', args, { windowsHide: true, timeout: 8000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 创建桌面 / 开始菜单快捷方式（shell.writeShortcutLink 原生，不调用 PowerShell） */
+function createShortcut(linkPath: string, target: string, cwd: string): boolean {
+  try {
+    mkdirSync(dirname(linkPath), { recursive: true })
+    return shell.writeShortcutLink(linkPath, 'create', {
+      target,
+      cwd,
+      description: `${APP_NAME} ${displayVersion()}`,
+      icon: target,
+      iconIndex: 0
+    })
+  } catch {
+    return false
+  }
+}
+
+function desktopShortcutPath(): string {
+  return join(app.getPath('desktop'), `${APP_NAME}.lnk`)
+}
+
+function startMenuShortcutPath(): string {
+  return join(
+    app.getPath('appData'),
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    `${APP_NAME}.lnk`
+  )
+}
+
+/** 覆盖安装前先结束占用旧程序文件的进程（排除安装器自身 PID） */
+async function stopRunningApp(installedExe: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  if (!existsSync(installedExe)) return
+  try {
+    await execFileAsync('taskkill.exe', ['/IM', 'QiuXiGuard.exe', '/F'], {
+      windowsHide: true,
+      timeout: 4000
+    }).catch(() => undefined)
+    await execFileAsync(
+      'taskkill.exe',
+      ['/FI', `PID ne ${process.pid}`, '/IM', EXE_NAME, '/F'],
+      { windowsHide: true, timeout: 4000 }
+    ).catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 600))
+  } catch {
+    /* 没有运行中的旧进程很正常 */
+  }
+}
+
+/** 把安装临时目录完整复制到目标目录，覆盖旧版本文件 */
+async function installFiles(sourceDir: string, targetDir: string): Promise<{ files: number; bytes: number }> {
+  await mkdir(targetDir, { recursive: true })
+  const rels = await listFiles(sourceDir)
+  let bytes = 0
+  let done = 0
+  let lastPercent = -1
+  for (const rel of rels) {
+    const src = join(sourceDir, rel)
+    const dest = join(targetDir, rel)
+    await mkdir(dirname(dest), { recursive: true })
+    await copyFile(src, dest)
+    const info = await stat(src).catch(() => null)
+    bytes += info?.size ?? 0
+    done += 1
+    const percent = Math.min(96, Math.round((done / Math.max(1, rels.length)) * 96))
+    if (percent !== lastPercent) {
+      lastPercent = percent
+      sendProgress({
+        stage: 'copy',
+        percent,
+        done,
+        total: rels.length,
+        text: `正在复制程序文件…（${done}/${rels.length}）`
+      })
+    }
+  }
+  return { files: done, bytes }
+}
+
+/** 发送卸载反馈（UTF-8 JSON），失败静默；最多等 8 秒 */
+function postFeedback(text: string, source: string): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    try {
+      const body = Buffer.from(JSON.stringify({ text, source }), 'utf8')
+      const req = httpsRequest(
+        FEEDBACK_URL,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': String(body.length),
+            'User-Agent': 'QX-PDFreader-Uninstaller'
+          },
+          timeout: 8000
+        },
+        (res) => {
+          res.resume()
+          resolvePromise(Boolean(res.statusCode && res.statusCode < 400))
+        }
+      )
+      req.on('timeout', () => {
+        req.destroy()
+        resolvePromise(false)
+      })
+      req.on('error', () => resolvePromise(false))
+      req.write(body)
+      req.end()
+    } catch {
+      resolvePromise(false)
+    }
+  })
+}
+
+async function removeDirQuiet(path: string): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 2 })
+  } catch {
+    /* 用户配置/缓存被占用时不影响卸载继续 */
+  }
+}
+
+async function removeIfExists(path: string): Promise<void> {
+  try {
+    await rm(path, { force: true })
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 卸载时用户数据目录候选（主目录 + 旧版本遗留名） */
+function userDataCandidates(): string[] {
+  const out: string[] = []
+  try {
+    const roaming = app.getPath('appData')
+    out.push(
+      join(roaming, '秋夕月拾旧-PDF阅读器'),
+      join(roaming, '秋夕-PDF阅读器'),
+      join(roaming, 'QXClass')
+    )
+    const local = process.env.LOCALAPPDATA || join(roaming, '..', 'Local')
+    out.push(join(local, '秋夕月拾旧-PDF阅读器'), join(local, 'QiuxiPdfThumbs'))
+  } catch {
+    /* 忽略路径查询失败 */
+  }
+  return out
+}
+
+/**
+ * 卸载后延迟删除安装目录：当前 exe 正在运行，不能当场删自己。
+ * 由 cmd 等待约 3 秒后执行 rmdir（尝试两次，避开进程退出收尾）。
+ */
+function scheduleSelfDelete(installDir: string): void {
+  if (process.platform !== 'win32') return
+  const dir = installDir.replace(/"/g, '')
+  const cmd = `ping 127.0.0.1 -n 2 >nul & rmdir /s /q "${dir}" 2>nul & ping 127.0.0.1 -n 3 >nul & rmdir /s /q "${dir}" 2>nul`
+  try {
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', cmd], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: app.getPath('temp')
+    })
+    child.unref()
+  } catch {
+    /* 删除失败不影响卸载完成提示 */
+  }
+}
+
+function createInstallerWindow(mode: 'installer' | 'uninstall'): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 880,
+    height: 620,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    frame: false,
+    show: false,
+    backgroundColor: '#f5f1e8',
+    title: mode === 'uninstall' ? `${APP_NAME} 卸载程序` : `${APP_NAME} 安装程序`,
+    webPreferences: {
+      preload: join(app.getAppPath(), 'out', 'preload', 'index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+      webSecurity: true
+    }
+  })
+  win.setMenuBarVisibility(false)
+  win.once('ready-to-show', () => {
+    win.show()
+    win.focus()
+  })
+  void win.loadFile(join(app.getAppPath(), 'out', 'renderer', 'index.html'), {
+    query: { mode }
+  })
+  win.on('closed', () => {
+    if (installerWindow === win) installerWindow = null
+  })
+  return win
+}
+
+/** 安装模式 IPC 注册 */
+function registerInstallerIpc(sourceDir: string): void {
+  ipcMain.handle('installer:info', () => {
+    const installedExe = join(DEFAULT_INSTALL_DIR, EXE_NAME)
+    return {
+      mode: 'installer',
+      appName: APP_NAME,
+      version: displayVersion(),
+      publisher: PUBLISHER,
+      defaultDir: DEFAULT_INSTALL_DIR,
+      installDir: DEFAULT_INSTALL_DIR,
+      existing: process.platform === 'win32' && existsSync(installedExe),
+      platform: process.platform
+    }
+  })
+
+  ipcMain.handle('installer:pick-dir', async (_e, current: unknown) => {
+    const win = installerWindow
+    if (!win) return null
+    try {
+      const result = await dialog.showOpenDialog(win, {
+        title: '选择安装目录',
+        defaultPath: typeof current === 'string' && current ? current : DEFAULT_INSTALL_DIR,
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) return null
+      return result.filePaths[0]
+    } catch {
+      return null
+    }
+  })
+
+  ipcMain.handle('installer:install', async (_e, payload: unknown) => {
+    if (busy) return { ok: false, error: '安装正在进行中' }
+    if (process.platform !== 'win32') {
+      return { ok: false, error: '当前系统不支持运行 Windows 安装程序' }
+    }
+    const data = (payload ?? {}) as {
+      targetDir?: unknown
+      desktopShortcut?: unknown
+      startMenuShortcut?: unknown
+    }
+    const targetDirRaw = typeof data.targetDir === 'string' ? data.targetDir.trim() : ''
+    if (!targetDirRaw) return { ok: false, error: '请填写安装目录' }
+    const targetDir = normalize(resolve(targetDirRaw))
+    if (dirname(targetDir) === targetDir || targetDir.length <= 3) {
+      return { ok: false, error: '不能直接安装到磁盘根目录，请选择子目录' }
+    }
+    const source = resolve(sourceDir || join(__dirname, '../..'))
+    if (!existsSync(source)) {
+      return { ok: false, error: '安装源文件不完整，请重新下载安装包' }
+    }
+    if (
+      source.toLowerCase() === targetDir.toLowerCase() ||
+      targetDir.toLowerCase().startsWith(source.toLowerCase() + '\\')
+    ) {
+      return { ok: false, error: '安装目录不能指向安装临时目录' }
+    }
+
+    busy = true
+    const warnings: string[] = []
+    try {
+      const installedExe = join(targetDir, EXE_NAME)
+      sendProgress({ stage: 'prepare', percent: 1, text: '正在准备安装…' })
+      await stopRunningApp(installedExe)
+
+      const { bytes } = await installFiles(source, targetDir)
+
+      sendProgress({ stage: 'shortcuts', percent: 97, text: '正在创建快捷方式…' })
+      if (data.desktopShortcut !== false) {
+        if (!createShortcut(desktopShortcutPath(), installedExe, targetDir)) {
+          warnings.push('桌面快捷方式创建失败')
+        }
+      }
+      if (data.startMenuShortcut !== false) {
+        if (!createShortcut(startMenuShortcutPath(), installedExe, targetDir)) {
+          warnings.push('开始菜单快捷方式创建失败')
+        }
+      }
+
+      sendProgress({ stage: 'registry', percent: 99, text: '正在写入卸载信息…' })
+      const exeQuoted = `"${installedExe}"`
+      const values: Array<[string, string, string]> = [
+        ['DisplayName', 'REG_SZ', APP_NAME],
+        ['DisplayVersion', 'REG_SZ', displayVersion()],
+        ['Publisher', 'REG_SZ', PUBLISHER],
+        ['InstallLocation', 'REG_SZ', targetDir],
+        ['DisplayIcon', 'REG_SZ', `${installedExe},0`],
+        ['UninstallString', 'REG_SZ', `${exeQuoted} --uninstall`],
+        ['URLInfoAbout', 'REG_SZ', 'https://xn--6rso4u4lc86ad09c.top/pdf/'],
+        ['NoModify', 'REG_DWORD', '1'],
+        ['NoRepair', 'REG_DWORD', '1'],
+        ['EstimatedSize', 'REG_DWORD', String(Math.max(1, Math.round(bytes / 1024)))]
+      ]
+      await reg(['add', UNINSTALL_KEY, '/f'])
+      for (const [name, type, value] of values) {
+        const ok = await reg(['add', UNINSTALL_KEY, '/v', name, '/t', type, '/d', value, '/f'])
+        if (!ok) warnings.push(`写入注册表失败：${name}`)
+      }
+
+      sendProgress({ stage: 'done', percent: 100, text: '安装完成' })
+      return { ok: true, path: installedExe, warnings }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `安装失败：${message}` }
+    } finally {
+      busy = false
+    }
+  })
+
+  ipcMain.handle('installer:launch', async (_e, exePath: unknown) => {
+    if (process.platform !== 'win32') return false
+    if (typeof exePath !== 'string' || !exePath) return false
+    const abs = resolve(exePath)
+    if (!existsSync(abs)) return false
+    try {
+      /*
+       * 用 explorer 代为启动：安装器以管理员身份运行，直接 spawn 会让
+       * 阅读器也继承管理员令牌；经 explorer 打开则回到普通用户权限。
+       */
+      const child = spawn('explorer.exe', [abs], { detached: true, stdio: 'ignore' })
+      child.unref()
+      return true
+    } catch {
+      return false
+    }
+  })
+}
+
+/** 卸载模式 IPC 注册 */
+function registerUninstallIpc(): void {
+  const installDir = dirname(app.getPath('exe'))
+
+  ipcMain.handle('installer:info', () => ({
+    mode: 'uninstall',
+    appName: APP_NAME,
+    version: displayVersion(),
+    publisher: PUBLISHER,
+    defaultDir: installDir,
+    installDir,
+    existing: false,
+    platform: process.platform
+  }))
+
+  ipcMain.handle('installer:pick-dir', async () => null)
+
+  ipcMain.handle('installer:install', async () => ({
+    ok: false,
+    error: '当前是卸载模式'
+  }))
+
+  ipcMain.handle('installer:uninstall', async (_e, payload: unknown) => {
+    if (busy) return { ok: false, error: '卸载正在进行中' }
+    if (process.platform !== 'win32') {
+      return { ok: false, error: '当前系统不支持运行 Windows 卸载程序' }
+    }
+    const data = (payload ?? {}) as {
+      keepUserData?: unknown
+      feedback?: unknown
+      contact?: unknown
+    }
+    const keepUserData = data.keepUserData === true
+    const feedback = typeof data.feedback === 'string' ? data.feedback.trim().slice(0, 4000) : ''
+    const contact = typeof data.contact === 'string' ? data.contact.trim().slice(0, 200) : ''
+
+    busy = true
+    try {
+      if (feedback) {
+        sendProgress({ stage: 'feedback', percent: 10, text: '正在发送卸载反馈…' })
+        const text = `${feedback}\r\n---\r\n${contact}\r\n---\r\nversion=${displayVersion()}`
+        await postFeedback(text, 'uninstaller')
+      }
+
+      sendProgress({ stage: 'config', percent: 30, text: keepUserData ? '已选择保留用户配置' : '正在清理用户配置…' })
+      if (!keepUserData) {
+        for (const dir of userDataCandidates()) await removeDirQuiet(dir)
+      }
+
+      sendProgress({ stage: 'shortcuts', percent: 50, text: '正在移除快捷方式…' })
+      await removeIfExists(desktopShortcutPath())
+      await removeIfExists(startMenuShortcutPath())
+
+      sendProgress({ stage: 'registry', percent: 70, text: '正在移除卸载注册信息…' })
+      await reg(['delete', UNINSTALL_KEY, '/f'])
+
+      sendProgress({ stage: 'files', percent: 90, text: '正在移除程序文件…' })
+      scheduleSelfDelete(installDir)
+
+      sendProgress({ stage: 'done', percent: 100, text: '卸载完成' })
+      return { ok: true, path: installDir }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `卸载失败：${message}` }
+    } finally {
+      busy = false
+    }
+  })
+
+  ipcMain.handle('installer:launch', async () => false)
+}
+
+/**
+ * 进入安装器 / 卸载器模式。
+ * 在 app ready 后创建独立窗口；主阅读器的初始化完全不会执行。
+ */
+export async function runInstallerMode(options: InstallerModeOptions): Promise<void> {
+  /*
+   * 安装器需要一个临时 userData，避免在用户真正的配置目录里留下
+   * Electron 缓存（尤其是卸载时刚清完配置又被写回来）。必须在 ready 前设置。
+   */
+  try {
+    app.setPath('userData', join(app.getPath('temp'), 'QX-PDFreader-installer-profile'))
+  } catch {
+    /* 忽略 */
+  }
+
+  app.on('window-all-closed', () => app.quit())
+
+  if (options.uninstall && process.platform === 'win32' && !options.uninstallElevated) {
+    /*
+     * 卸载要写 HKLM 并删除 Program Files 下的文件：非管理员时通过
+     * PowerShell RunAs 以管理员身份重新拉起自己（一次 UAC 确认）。
+     */
+    try {
+      const exe = process.execPath
+      const child = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          `Start-Process -FilePath "${exe.replace(/"/g, '')}" -ArgumentList '--uninstall','--uninstall-elevated' -Verb RunAs`
+        ],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      )
+      child.unref()
+    } catch {
+      /* 拉起失败时继续以当前权限尝试 */
+    }
+    app.quit()
+    return
+  }
+
+  await app.whenReady()
+
+  if (options.uninstall) registerUninstallIpc()
+  else registerInstallerIpc(options.source)
+
+  ipcMain.handle('installer:finish', () => {
+    app.quit()
+  })
+  ipcMain.handle('installer:minimize', () => {
+    installerWindow?.minimize()
+  })
+  ipcMain.handle('installer:close', () => {
+    if (!busy) app.quit()
+  })
+
+  installerWindow = createInstallerWindow(options.uninstall ? 'uninstall' : 'installer')
+}

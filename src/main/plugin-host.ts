@@ -47,6 +47,7 @@ if (!port) {
   process.exit(1)
 }
 
+/** 向主进程发送一条消息；主进程已退出时静默忽略。 */
 function post(message: HostOutbound): void {
   try {
     port.postMessage(message)
@@ -55,6 +56,7 @@ function post(message: HostOutbound): void {
   }
 }
 
+/** 把任意异常值转成可回传的字符串文案。 */
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -99,6 +101,7 @@ let spec: PluginHostSpec | null = null
 let activated = false
 const commandHandlers = new Map<string, () => unknown>()
 
+/** 为插件构造 api 代理对象：每个方法都转为向主进程发 api 请求（能力校验在主进程）。 */
 function buildApi(current: PluginHostSpec): Record<string, unknown> {
   return {
     /** 静态信息：manifest 由主进程读盘后下发，插件改不了 */
@@ -287,6 +290,7 @@ async function handleActivate(message: Extract<HostInbound, { type: 'activate' }
   runPluginCode(message.code, spec)
 }
 
+/** 处理主进程下发的命令执行请求，把结果或错误以 command-result 回传。 */
 async function handleCommand(message: CommandMessage): Promise<void> {
   const handler = commandHandlers.get(message.commandId)
   if (!handler) {
@@ -307,6 +311,7 @@ async function handleCommand(message: CommandMessage): Promise<void> {
   }
 }
 
+/** 分发主进程发来的消息：激活 / 命令调用 / api 回包 / 停用。 */
 function handleMessage(raw: HostInbound): void {
   switch (raw.type) {
     case 'activate':

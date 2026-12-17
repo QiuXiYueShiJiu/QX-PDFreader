@@ -255,6 +255,7 @@ function parseRanges(text: string, max: number): Array<{ from: number; to: numbe
   return groups
 }
 
+/** 拆分 PDF：按「每页一文件」或「页码范围」模式写出到目录（未指定源文件时弹选择框）。 */
 async function splitPdf(win: BrowserWindow | null, payload: SplitPayload): Promise<ToolResult> {
   let source = payload.sourcePath ? resolve(payload.sourcePath) : ''
   if (!source) {
@@ -337,6 +338,10 @@ function rotatedOrigin(cx: number, cy: number, w: number, h: number, deg: number
   }
 }
 
+/**
+ * 加水印：把渲染层生成的水印 PNG 按透明度/旋转/居中或平铺贴到每一页，
+ * 支持通过 targetPath 覆盖输出位置（批量水印场景）。
+ */
 async function addWatermark(
   win: BrowserWindow | null,
   payload: WatermarkPayload
@@ -490,6 +495,7 @@ async function encryptPdf(win: BrowserWindow | null, payload: EncryptPayload): P
   return { ok: true, path: target, info: { 加密方式: 'AES-256 (R6)', 页数: probe.getPageCount() } }
 }
 
+/** 移除 PDF 密码保护：用密码解密后逐页重建新文档（不复制书签/表单等文档级对象）。 */
 async function decryptPdf(win: BrowserWindow | null, payload: DecryptPayload): Promise<ToolResult> {
   let source = payload.sourcePath ? resolve(payload.sourcePath) : ''
   if (!source) {
@@ -746,6 +752,7 @@ function findSoffice(): string | null {
 /** 探测可用的 Office 转换器（结果缓存，避免每次点按钮都查一遍注册表级的 COM） */
 let converterCache: Converter[] | null = null
 
+/** 检测本机可用的 Office 转换器列表（结果缓存在 converterCache）。 */
 function availableConverters(): Converter[] {
   if (converterCache) return converterCache
   const list: Converter[] = []
@@ -937,6 +944,10 @@ async function convertWithSoffice(soffice: string, input: string, output: string
   return ''
 }
 
+/**
+ * Office 文档转 PDF：逐个文件按扩展名与已装转换器顺序尝试
+ * （本机 COM Office 优先，LibreOffice 兜底），结果写在源文件同目录。
+ */
 async function officeToPdf(win: BrowserWindow | null, payload: OfficeToPdfPayload): Promise<ToolResult> {
   let inputs = (payload.inputs ?? []).map((p) => resolve(p)).filter((p) => existsSync(p))
   if (inputs.length === 0) {
@@ -1032,6 +1043,10 @@ function wrap<T>(fn: (payload: T) => Promise<ToolResult>) {
   }
 }
 
+/**
+ * 注册全部 PDF 工具箱 IPC 通道（tools:*）。
+ * @param getWindow 返回当前主窗口；窗口已销毁时返回 null
+ */
 export function registerPdfToolsIpc(getWindow: () => BrowserWindow | null): void {
   const win = (): BrowserWindow | null => {
     const w = getWindow()

@@ -74,6 +74,11 @@ interface EditLayerProps {
   onTextEdit: (id: string) => void
 }
 
+/**
+ * 内容编辑层组件。
+ * 渲染当前页所有可编辑物件（涂白/矩形/椭圆/直线/箭头/文字/图片）、
+ * 拖拽草稿、就地文本编辑框、选中外框与四角缩放手柄。
+ */
 export function EditLayer(props: EditLayerProps): JSX.Element {
   const { page, items, scale, interactive, selectedId, draft, shapeDraft, textDraft } = props
 
@@ -205,6 +210,7 @@ export function EditLayer(props: EditLayerProps): JSX.Element {
   )
 }
 
+/** 页面坐标矩形 → 屏幕像素绝对定位样式（乘以当前 scale）。 */
 function boxStyle(rect: AnnotationRect, scale: number): React.CSSProperties {
   return {
     left: `${rect.x * scale}px`,

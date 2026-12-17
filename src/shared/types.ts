@@ -151,6 +151,11 @@ export interface ReaderSettings {
   showSidebar: boolean
   /** 右侧批注栏默认是否展开 */
   showRightPanel: boolean
+  /**
+   * 低配置模式（26B1V01）：关闭界面动画/背景模糊/毛玻璃与缩略图高并发，
+   * 适合老旧一体机、集显机器或远程桌面环境。
+   */
+  performanceMode: boolean
   /** 界面缩放（教学一体机上常用放大） */
   uiScale: number
   /** 是否启用键盘快捷键 */

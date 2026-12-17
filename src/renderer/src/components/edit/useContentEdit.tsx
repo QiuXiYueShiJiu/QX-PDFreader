@@ -96,6 +96,10 @@ interface DragSession {
   moved: boolean
 }
 
+/**
+ * 内容编辑总控 hook：管理当前编辑工具、选中物件、各类草稿与拖拽会话，
+ * 处理指针/键盘/粘贴事件并调用 store 增删改批注，同时注册 EditBar 渲染入口。
+ */
 export function useContentEdit(options: ContentEditOptions): ContentEditApi {
   const tool = useViewer((s) => s.editTool)
   const setEditTool = useViewer((s) => s.setEditTool)
@@ -1259,14 +1263,13 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
    *
    * ★ 仍然保留「无编辑时返回 null」：没进编辑态就不该多占一行高度。
    *
-   * ★★ 例外：**有改动还没导出**时（exportDirty）即使回到浏览态也留着这一行。
-   *   原来这里只判 `tool === 'none'`，于是「涂白/改完字 → 点漫游继续看」
-   *   整条编辑条瞬间消失，导出入口跟着没了 —— 用户只能凭记忆切回某个
-   *   编辑工具才能导出，看起来就像「改动丢了」。留一条只有「有未导出的编辑
-   *   + 导出 PDF」的窄条，是代价最小、也最符合直觉的做法。
+   * ★★ 26B1V02：不再在浏览态常驻「未导出」黑条（用户明确不要这条）。
+   *   未保存状态改为：标题栏文件名后加 *，关闭/退出前弹原生确认框；
+   *   导出入口常驻在最上方功能区的「保存」按钮（Ctrl+S 也可）。
+   *   只有真正进入某个编辑工具时才显示工具选项条。
    */
   useEffect(() => {
-    if (tool === 'none' && !exportDirty) {
+    if (tool === 'none') {
       setEditBarRenderer(null)
       return
     }
@@ -1324,7 +1327,7 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
    * 它们必须贴着页面内容（选区工具条要跟着选区走），不能进底部工具条。
    */
   const overlay =
-    tool !== 'none' || exportDirty ? (
+    tool !== 'none' ? (
       <>
         {/* 隐藏的选图入口：按钮在编辑条上，真正的 input 放在这里（触屏也能唤起系统相册） */}
         <input

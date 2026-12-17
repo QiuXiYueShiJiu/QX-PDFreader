@@ -88,6 +88,7 @@ interface ImageBridge {
   save: (payload: ImageSavePayload) => Promise<ImageSaveResult>
 }
 
+/** 访问 preload 注入的图片工具桥；缺失时抛错提示。 */
 function imageBridge(): ImageBridge {
   const api = (window.pdfApp as unknown as { image?: ImageBridge }).image
   if (!api) throw new Error('图片工具桥未就绪：preload 里缺少 image 分组')
@@ -98,6 +99,7 @@ function imageBridge(): ImageBridge {
  * 尺寸 / 名字 / 编码小工具
  * ============================================================ */
 
+/** 把字节数格式化为 B / KB / MB 展示文本。 */
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${bytes} B`
@@ -105,12 +107,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
+/** 替换文件名扩展名为目标导出格式。 */
 function replaceExt(name: string, format: OutputFormat): string {
   const dot = name.lastIndexOf('.')
   const base = dot > 0 ? name.slice(0, dot) : name
   return `${base}.${format}`
 }
 
+/** 输出格式的人类可读名称（jpg → JPEG）。 */
 function formatName(format: OutputFormat): string {
   return format === 'jpg' ? 'JPEG' : format.toUpperCase()
 }
@@ -121,6 +125,7 @@ interface EncodedImage {
   rgba?: { bytes: Uint8Array; width: number; height: number }
 }
 
+/** 把 data URL 的 base64 主体解码为原始字节。 */
 function dataUrlToBytes(url: string): Uint8Array {
   const comma = url.indexOf(',')
   if (comma < 0) throw new Error('编码结果不是合法的 data URL')
@@ -130,11 +135,17 @@ function dataUrlToBytes(url: string): Uint8Array {
   return out
 }
 
+/**
+ * 用 canvas 把图片编码成目标格式。
+ * BMP 没有原生编码器：导出原始 RGBA，由主进程补 BMP 文件头；
+ * WebP 若浏览器不支持会回退成 PNG，这里检测并抛错。
+ */
 function encodeCanvas(canvas: HTMLCanvasElement, format: OutputFormat, quality: number): EncodedImage {
   if (format === 'bmp') {
     const data = context2d(canvas).getImageData(0, 0, canvas.width, canvas.height)
     return { bytes: new Uint8Array(0), rgba: { bytes: new Uint8Array(data.data), width: canvas.width, height: canvas.height } }
   }
+  // 只有 jpg / webp 使用质量参数，png 忽略
   const mime = format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp'
   const q = format === 'png' ? undefined : Math.min(1, Math.max(0.1, quality / 100))
   const url = canvas.toDataURL(mime, q)
@@ -148,6 +159,7 @@ function encodeCanvas(canvas: HTMLCanvasElement, format: OutputFormat, quality: 
  * 离屏 canvas
  * ============================================================ */
 
+/** 创建指定尺寸的离屏画布（最小 1×1）。 */
 function makeCanvas(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width))
@@ -155,12 +167,14 @@ function makeCanvas(width: number, height: number): HTMLCanvasElement {
   return canvas
 }
 
+/** 取 2D 上下文；willReadFrequently 让后续 getImageData 走 CPU 快路径。 */
 function context2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('无法创建离屏画布（canvas 2d 上下文不可用）')
   return ctx
 }
 
+/** 把 URL（通常是 dataURL）加载成 Image 元素。 */
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolvePromise, reject) => {
     const img = new Image()
@@ -259,6 +273,10 @@ interface Adjust {
 
 const DEFAULT_ADJUST: Adjust = { brightness: 0, contrast: 0, saturation: 0, sharpen: 0 }
 
+/**
+ * 把 -100~100 的调色参数转成 CSS filter 字符串（用于预览实时显示）。
+ * 实际烘焙时 applyAdjust 会用同一映射在 canvas 上重算。
+ */
 function adjustFilter(adjust: Adjust): string {
   const parts: string[] = []
   if (adjust.brightness !== 0) parts.push(`brightness(${(100 + adjust.brightness) / 100})`)
@@ -281,6 +299,15 @@ const FILTER_LABEL: Record<string, string> = {
  * 组件
  * ============================================================ */
 
+/**
+ * 图片工具浮动面板根组件。
+ *
+ * 状态分四块：
+ *   1) 面板可见性与通用 busy/error/notice；
+ *   2) 当前图片：meta（元信息）+ originalUrl（原图）+ workingUrl（编辑结果）+ dims + history 撤销栈；
+ *   3) 编辑参数：调色滑块、滤镜、裁剪、缩放；
+ *   4) 导出与批量：格式/质量/最长边、批量文件与输出目录/结果。
+ */
 export function ImageToolsPanel(): JSX.Element {
   const filePath = useViewer((state) => state.filePath)
 
@@ -333,7 +360,7 @@ export function ImageToolsPanel(): JSX.Element {
   const workingRef = useRef({ url: '', width: 0, height: 0 })
   workingRef.current = { url: workingUrl, width: dims.width, height: dims.height }
 
-  /** 面板挂在 App 上时可能比 store 的首次渲染更早，这里只写、不读 */
+  /** 把当前图片信息同步到全局 store，供标签页/其它面板展示真实文件名 */
   const publish = useCallback((next: ImageMeta | null, tempPath: string) => {
     try {
       const setState = useViewer.setState as unknown as (partial: Record<string, unknown>) => void
@@ -361,6 +388,7 @@ export function ImageToolsPanel(): JSX.Element {
     }
   }, [])
 
+  /** 读取成功后的初始化：重置编辑状态、撤销栈与导出结果。 */
   const resetEditing = useCallback((read: ImageReadResult) => {
     if (!read.meta || !read.dataUrl) return
     setMeta(read.meta)
@@ -383,10 +411,12 @@ export function ImageToolsPanel(): JSX.Element {
       setError('')
       setNotice('')
       try {
+        // 主进程负责解码/必要时转码成浏览器可显示的 PNG
         const result = await imageBridge().read(path)
         if (!result.ok) throw new Error(result.error ?? '读取图片失败')
         resetEditing(result)
         if (result.converted) setNotice('这张图的格式浏览器不直接认，已转成 PNG 显示')
+        // 发布到 store，标签页随之显示真实文件名
         publish(result.meta ?? null, tempPath)
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause))
@@ -458,6 +488,7 @@ export function ImageToolsPanel(): JSX.Element {
 
   /* ---- 编辑提交 ---- */
 
+  /** 把一次像素变换的结果提交为当前工作图，并压入撤销栈（最多留 20 步）。 */
   const commitCanvas = useCallback(
     (canvas: HTMLCanvasElement, note?: string) => {
       const url = canvas.toDataURL('image/png')
@@ -471,6 +502,7 @@ export function ImageToolsPanel(): JSX.Element {
     []
   )
 
+  /** 通用变换入口：加载当前工作图 → 交给 work 画到新 canvas → 提交结果。 */
   const runTransform = useCallback(
     async (work: (img: HTMLImageElement) => HTMLCanvasElement, note?: string) => {
       const current = workingRef.current
@@ -489,6 +521,7 @@ export function ImageToolsPanel(): JSX.Element {
     [busy, commitCanvas]
   )
 
+  /** 按角度旋转（交换宽高，围绕画布中心转）。 */
   const rotate = useCallback(
     (degrees: 90 | 180 | 270) =>
       runTransform((img) => {
@@ -517,8 +550,10 @@ export function ImageToolsPanel(): JSX.Element {
     [runTransform]
   )
 
+  /** 按数值裁剪：校验范围后重绘到裁剪尺寸的新画布。 */
   const applyCrop = useCallback(() => {
     const values = { x: Math.round(crop.x), y: Math.round(crop.y), width: Math.round(crop.width), height: Math.round(crop.height) }
+    // 宽高必须为正
     if (values.width <= 0 || values.height <= 0) {
       setError('裁剪宽高必须大于 0')
       return
@@ -527,6 +562,7 @@ export function ImageToolsPanel(): JSX.Element {
       setError('裁剪起点不能是负数')
       return
     }
+    // 裁剪区域不能超出原图
     if (values.x + values.width > dims.width || values.y + values.height > dims.height) {
       setError(`裁剪区域超出图片范围（当前 ${dims.width}×${dims.height}）`)
       return
@@ -539,6 +575,7 @@ export function ImageToolsPanel(): JSX.Element {
     }, `已裁剪为 ${values.width}×${values.height}`)
   }, [crop, dims, runTransform])
 
+  /** 缩放到指定宽高（开启高质量平滑），单边上限 20000px。 */
   const applyResize = useCallback(() => {
     const width = Math.round(resize.width)
     const height = Math.round(resize.height)
@@ -561,6 +598,10 @@ export function ImageToolsPanel(): JSX.Element {
   }, [resize, runTransform])
 
   /** 调色 + 滤镜一次性烘焙（都在同一个 canvas 上按顺序做） */
+  /**
+   * 一次性烘焙调色：亮度/对比度/饱和度用 canvas filter，
+   * 锐化用 3×3 拉普拉斯卷积核，结果提交并重置滑块。
+   */
   const applyAdjust = useCallback(async () => {
     const current = workingRef.current
     if (!current.url || busy) return
@@ -592,9 +633,11 @@ export function ImageToolsPanel(): JSX.Element {
     }
   }, [adjust, busy, commitCanvas])
 
+  /** 应用预设滤镜：CSS filter 负责灰度/复古/模糊，卷积负责浮雕，随机加噪点负责 noise。 */
   const applyFilter = useCallback(
     (name: string) => {
       setFilter(name)
+      // 选择「无滤镜」且有未保存修改时，还原到原图
       if (name === 'none') {
         if (originalUrl && dirty) {
           setWorkingUrl(originalUrl)
@@ -624,6 +667,7 @@ export function ImageToolsPanel(): JSX.Element {
     [dirty, dims, meta, originalUrl, runTransform]
   )
 
+  /** 从撤销栈弹出最近一步并恢复宽高；栈空则忽略。 */
   const undo = useCallback(() => {
     setHistory((list) => {
       if (list.length === 0) return list
@@ -635,6 +679,7 @@ export function ImageToolsPanel(): JSX.Element {
     })
   }, [])
 
+  /** 丢弃全部修改，回到最初读入的原图状态。 */
   const resetAll = useCallback(() => {
     if (!originalUrl || !meta) return
     setWorkingUrl(originalUrl)
@@ -649,6 +694,7 @@ export function ImageToolsPanel(): JSX.Element {
 
   /* ---- 导出 ---- */
 
+  /** 构造导出画布：按 maxSide 等比缩小（只缩不放），JPG/BMP 需铺白底去透明通道。 */
   const buildExportCanvas = useCallback(async (): Promise<HTMLCanvasElement> => {
     const current = workingRef.current
     if (!current.url) throw new Error('还没有可导出的图片')
@@ -669,6 +715,11 @@ export function ImageToolsPanel(): JSX.Element {
     return canvas
   }, [maxSide, outFormat])
 
+  /**
+   * 导出当前编辑结果：
+   *  - dialog：弹保存框按目标文件名另存；
+   *  - overwrite：覆盖原图（主进程先备份为 .bak）；覆盖后重新读入以对齐新文件。
+   */
   const exportImage = useCallback(
     async (mode: 'dialog' | 'overwrite') => {
       if (!meta || busy) return
@@ -711,6 +762,7 @@ export function ImageToolsPanel(): JSX.Element {
     [buildExportCanvas, busy, dirty, loadFile, meta, outFormat, quality]
   )
 
+  /** 一键转换：按指定格式直接另存（不改变当前工作图的后续编辑状态）。 */
   const quickConvert = useCallback(
     async (format: OutputFormat) => {
       setOutFormat(format)
@@ -746,6 +798,7 @@ export function ImageToolsPanel(): JSX.Element {
 
   /* ---- 批量 ---- */
 
+  /** 多选待批量转换的图片文件。 */
   const pickBatchFiles = useCallback(async () => {
     try {
       const picked = await imageBridge().pick({ multi: true, title: '选择要批量转换的图片' })
@@ -772,6 +825,10 @@ export function ImageToolsPanel(): JSX.Element {
     }
   }, [])
 
+  /**
+   * 执行批量转换：逐个读取 → 按 batchMaxSide 缩放 → 编码 → 写入
+   * batchDir（同名自动加后缀），单项失败只记入结果不中断整个批次。
+   */
   const runBatch = useCallback(async () => {
     if (batchFiles.length === 0) {
       setError('先选择要批量处理的图片')
@@ -852,6 +909,7 @@ export function ImageToolsPanel(): JSX.Element {
    */
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(null)
 
+  /** 标题栏按下：在 window 上监听 move/up 拖动整个浮层，并限制在视口内 */
   const onFloatDown = (event: {
     currentTarget: EventTarget
     clientX: number

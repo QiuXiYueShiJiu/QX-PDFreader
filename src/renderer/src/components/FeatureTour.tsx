@@ -61,7 +61,11 @@ function PalmIllustration(): React.JSX.Element {
   )
 }
 
+/**
+ * 手势功能介绍弹层：勾选「以后不再显示」后关闭时把 remember=true 交给上层持久化。
+ */
 export function FeatureTour({ open, onClose }: FeatureTourProps): React.JSX.Element | null {
+  // 默认勾选不再显示：用户读完一次即可，避免后续反复打断
   const [remember, setRemember] = useState(true)
   if (!open) return null
 

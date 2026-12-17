@@ -15,7 +15,13 @@ import { useEffect, useState } from 'react'
 import { Download, Github, RefreshCw, Server, X } from 'lucide-react'
 import { useViewer } from '../store'
 
+/**
+ * 主题商店浮层组件。
+ * 打开时若清单尚未加载则拉取；支持切换 GitHub/镜像源、刷新清单、
+ * 安装主题扩展包（写入 customThemes 并切换 theme='custom'）。
+ */
 export function MarketPanel(): JSX.Element | null {
+  // 面板可见性、清单数据与错误、加载/安装动作都来自全局 store
   const showThemeStore = useViewer((s) => s.showThemeStore)
   const setShowThemeStore = useViewer((s) => s.setShowThemeStore)
   const items = useViewer((s) => s.marketItems)
@@ -24,12 +30,15 @@ export function MarketPanel(): JSX.Element | null {
   const installTheme = useViewer((s) => s.installTheme)
   const marketSource = useViewer((s) => s.settings.marketSource)
   const setMarketSource = useViewer((s) => s.setMarketSource)
+  // 正在安装的主题 id（用于按钮禁用与「安装中…」文案）
   const [busy, setBusy] = useState('')
 
+  // 首次打开且还没有清单时触发加载
   useEffect(() => {
     if (showThemeStore && items === null) void loadMarket()
   }, [showThemeStore, items, loadMarket])
 
+  // 打开期间监听 Esc 关闭
   useEffect(() => {
     if (!showThemeStore) return
     const onKey = (e: KeyboardEvent): void => {

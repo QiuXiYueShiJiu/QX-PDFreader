@@ -23,6 +23,11 @@ type FrameEvent = { senderFrame?: { url: string } | null }
 
 let installed = false
 
+/**
+ * 安装 IPC 来源守卫：替换 ipcMain.handle / ipcMain.on，
+ * 让后续注册的所有通道自动校验 senderFrame.url 是否属于可信页面。
+ * 仅生效一次（重复调用直接返回）；必须在其它模块注册 IPC 之前调用。
+ */
 export function installIpcSenderGuard(): void {
   if (installed) return
   installed = true

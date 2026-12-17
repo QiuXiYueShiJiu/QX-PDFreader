@@ -161,6 +161,7 @@ function assertLocalPath(input: string): string {
   return abs
 }
 
+/** 把 IPC 传来的图片字节统一转成 Buffer（Uint8Array / ArrayBuffer / number[] 均可）。 */
 function toBuffer(input: Uint8Array | ArrayBuffer | number[] | undefined): Buffer {
   if (input instanceof Uint8Array) {
     return Buffer.from(input.buffer, input.byteOffset, input.byteLength)
@@ -170,6 +171,7 @@ function toBuffer(input: Uint8Array | ArrayBuffer | number[] | undefined): Buffe
   throw new Error('没有收到图片数据（bytes 为空）')
 }
 
+/** 输出格式对应的扩展名（含点）。 */
 function formatExt(format: ImageOutputFormat): string {
   return `.${format}`
 }
@@ -181,6 +183,7 @@ function ensureExt(target: string, format: ImageOutputFormat): string {
   return `${target}${formatExt(format)}`
 }
 
+/** 生成另存对话框默认文件名：原图主文件名 + 目标格式扩展名。 */
 function defaultFileName(sourcePath: string, format: ImageOutputFormat): string {
   const base = basename(sourcePath, extname(sourcePath)) || 'image'
   return `${base}${formatExt(format)}`
@@ -436,6 +439,7 @@ export async function saveImage(
   return writeImage(request, target)
 }
 
+/** 弹出系统「另存为」对话框，返回选中的路径；用户取消返回 null。 */
 async function showSaveDialog(
   win: BrowserWindow | null,
   title: string,

@@ -134,6 +134,7 @@ const WIDTH_MD = 900
 
 type RibbonSize = 'lg' | 'md' | 'sm'
 
+/** 读取上次的收起状态（localStorage 不可用时按未收起处理）。 */
 function readCollapsed(): boolean {
   try {
     return localStorage.getItem(COLLAPSE_KEY) === '1'
@@ -143,6 +144,7 @@ function readCollapsed(): boolean {
   }
 }
 
+/** 统一把 catch 到的 unknown 转成可展示的错误文本。 */
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -198,6 +200,11 @@ const TOOLBOX_DOC_LEVEL: ReadonlyArray<ToolCard> = [
  * 主组件
  * ============================================================ */
 
+/**
+ * Office 式顶部功能区组件。
+ * 负责四页页签切换、右端常驻页码/OCR/收起控件、窄屏溢出菜单、
+ * 最近文件浮层与新建 PDF 对话框；「开始」页按钮由外部通过 homeGroups 注入。
+ */
 export function RibbonTabs({
   homeGroups,
   editDock
@@ -267,6 +274,7 @@ export function RibbonTabs({
     setPageInput(String(page))
   }, [page])
 
+  /** 提交页码输入框的值：合法正数才跳页，否则回退为当前页 */
   const commitPage = (): void => {
     const n = Number(pageInput)
     if (Number.isFinite(n) && n > 0) setPage(n)
@@ -370,6 +378,7 @@ export function RibbonTabs({
     }
   }
 
+  /** 打印当前打开的文档（主进程负责弹系统打印对话框）。 */
   const doPrint = async (): Promise<void> => {
     if (!filePath) return
     try {

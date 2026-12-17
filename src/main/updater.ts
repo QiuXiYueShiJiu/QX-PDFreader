@@ -94,6 +94,7 @@ interface BuildInfo {
   custom?: CustomChannelInfo
 }
 
+/** 读取构建版本信息（打包资源、应用目录、当前工作目录依次尝试）；缺失时返回空对象。 */
 export function readBuildInfo(): BuildInfo {
   const candidates = [
     join(process.resourcesPath ?? '', 'build-info.json'),
@@ -117,14 +118,27 @@ export function isSpecialBuild(): boolean {
   return info.channel === 'custom' || info.channel === 'special' || info.variant === 'special'
 }
 
+/** 读取构建时注入的自定义部署通道配置（公开版为空对象）。 */
 function customChannel(): CustomChannelInfo {
   return readBuildInfo().custom ?? {}
 }
 
 /** 把 'v1.0.0.1' / '1.0.0' 拆成数字数组，非数字段落按 0 处理 */
 function parts(version: string): number[] {
-  return version
-    .replace(/^v/i, '')
+  const text = version.trim().replace(/^v/i, '')
+  /*
+   * 新版本号方案（论坛规范）：XXCXXVXX，如 26B1V01。
+   *   XX=年份后两位，C=阶段字母（E 发电 / B 测试 / P 预览 / S 稳定），
+   *   中间=阶段大版本，V 后两位=小版本。
+   * 转成 [年份, 阶段序号, 中间段, V 段, 1] 再与旧的四段式统一比较。
+   */
+  const m = /^(\d{2})([A-Za-z])(\d+)V(\d+)$/.exec(text)
+  if (m) {
+    const rank: Record<string, number> = { E: 0, B: 1, P: 2, S: 3 }
+    const ch = m[2].toUpperCase()
+    return [Number(m[1]), rank[ch] ?? 1, Number(m[3]), Number(m[4]), 1]
+  }
+  return text
     .split(/[.\-+]/)
     .filter((s) => s.length > 0)
     .map((s) => {
@@ -177,6 +191,7 @@ interface MirrorRepo {
   } | null
 }
 
+/** 从镜像站返回的 asset 列表中挑选匹配该版本的 .exe 安装包。 */
 function pickMirrorAsset(
   assets: Array<{ name?: string; size?: number }> | undefined,
   version: string,
@@ -200,6 +215,7 @@ function pickMirrorAsset(
   }
 }
 
+/** 查询镜像站更新接口，解析最新版本与安装包信息。 */
 async function checkMirror(timeoutMs: number, current: string): Promise<UpdateCheckResult> {
   const base: UpdateCheckResult = { ok: false, newer: false, current, latest: current, source: 'mirror' }
   const ac = new AbortController()
@@ -254,6 +270,7 @@ interface GithubRelease {
   assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>
 }
 
+/** 从 GitHub Release 的 assets 中挑选对应版本的 .exe 安装包。 */
 function pickGithubAsset(
   assets: Array<{ name?: string; size?: number; browser_download_url?: string }> | undefined,
   version: string
@@ -272,6 +289,7 @@ function pickGithubAsset(
   }
 }
 
+/** 查询 GitHub Releases 最新版本并解析安装包与发布说明。 */
 async function checkGithub(timeoutMs: number, current: string): Promise<UpdateCheckResult> {
   const base: UpdateCheckResult = { ok: false, newer: false, current, latest: current, source: 'github' }
   const ac = new AbortController()
@@ -330,6 +348,7 @@ interface SpecialPayload {
   } | null
 }
 
+/** 查询自定义部署通道（仅带内置校验值与地址的定制版可用）。 */
 async function checkSpecial(timeoutMs: number, current: string): Promise<UpdateCheckResult> {
   const base: UpdateCheckResult = { ok: false, newer: false, current, latest: current, source: 'special' }
   const { token = '', header = '', updatePath = '' } = customChannel()
@@ -479,6 +498,7 @@ function isAllowedUrl(url: string): boolean {
   )
 }
 
+/** 流式计算文件 SHA-256（十六进制小写），用于校验下载的安装包。 */
 function sha256Of(file: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = createHash('sha256')

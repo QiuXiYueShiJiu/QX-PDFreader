@@ -37,6 +37,18 @@
 !define DO_NOT_CREATE_START_MENU_SHORTCUT
 !define MENU_FILENAME "秋夕-教学软件"
 
+; ============================================================
+; 安装器/卸载器底部品牌文本（26B1V01）
+;
+; electron-builder 的 common.nsh 写的是 `${PRODUCT_NAME} ${VERSION}`，
+; 而 VERSION 是 package.json 的 semver（26.2.0）—— 用户在窗口底部看到
+; 「秋夕-PDF阅读器 26.2.0」与安装包名/应用内版本 26B1V01 不一致。
+; customHeader 在 common.nsh 之后展开，这里覆盖成展示版本号。
+; ============================================================
+!macro customHeader
+  BrandingText "秋夕-PDF阅读器 @@BUILD_VERSION@@"
+!macroend
+
 ; nsDialogs 是 NSIS 自带的控件库（做勾选框要用）。模板在 assistedInstaller
 ; 里才 `!include nsDialogs.nsh`，而本文件比它更早被 include，所以这里自己引。
 !include "nsDialogs.nsh"
@@ -179,7 +191,7 @@
    */
 !ifdef QX_QUICK_EDITION
   /* 专供版：目录固定，覆盖一切（同样带上 \${APP_FILENAME} 一层） */
-  StrCpy $INSTDIR "@@INSTALL_DIR@@\${APP_FILENAME}"
+  StrCpy $INSTDIR "@@INSTALL_DIR@@"
 !else
   StrCpy $R0 "$CMDLINE"
   StrCpy $R1 "/D="
@@ -194,7 +206,7 @@
      * 与向导路径保持一致：带上 \${APP_FILENAME} 这一层。
      * 静默安装不经过 instFilesPre，没人帮我们补这一层。
      */
-    StrCpy $INSTDIR "@@INSTALL_DIR@@\${APP_FILENAME}"
+    StrCpy $INSTDIR "@@INSTALL_DIR@@"
   qx_init_done:
 !endif
 
@@ -278,20 +290,23 @@
    *   ${INSTALL_REGISTRY_KEY} 由 electron-builder 在编译期定义。
    */
   ClearErrors
+  /*
+   * perMachine（26B1V01 起默认装到 C:\Program Files）：安装模式上下文的
+   * InstallLocation 在 HKLM，模板的 setInstallModePerAllUsers 只读 HKLM；
+   * 写 HKCU 会导致「目录页显示的默认值」被模板回退成 %PROGRAMFILES%\<QXClass>。
+   * 公开标准版与专供快速版用的安装上下文不同，这里按编译宏分开写。
+   */
+!ifdef INSTALL_MODE_PER_ALL_USERS
+  ReadRegStr $R5 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  StrCmp $R5 "" 0 qx_pre_keep
+    WriteRegStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "@@INSTALL_DIR@@"
+  qx_pre_keep:
+!else
   ReadRegStr $R5 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
   StrCmp $R5 "" 0 qx_pre_keep
-    /*
-     * ★ 必须带上 \${APP_FILENAME} 这一层。
-     *   模板的 instFilesPre（assistedInstaller.nsh:32-38）会强制保证
-     *   $INSTDIR 里含 \${APP_FILENAME}，缺了就补一层。
-     *   早先只种 "@@INSTALL_DIR@@"，结果装到
-     *   C:\Program Files\QiuXiPDFReader\smartboard-pdf-reader\ —— 多一层。
-     *   把完整路径种进来，那个判断自然命中，不再追加。
-     *   \${APP_FILENAME} 由 electron-builder 在编译期定义，
-     *   现在等于 build.executableName = QXPDFReader。
-     */
-    WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "@@INSTALL_DIR@@\${APP_FILENAME}"
+    WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "@@INSTALL_DIR@@"
   qx_pre_keep:
+!endif
 !macroend
 
 ; ============================================================
@@ -333,6 +348,14 @@
 
 !macro customInstall
   ; 文件关联由 electron-builder 的 fileAssociations 负责，这里不重复做。
+
+  /*
+   * 应用列表 / 卸载列表里显示展示版本号（26B1V01）而不是 semver（26.2.0）。
+   * electron-builder 的 registryAddInstallInfo 在 customInstall 前写入，
+   * 这里覆盖 DisplayName 与 DisplayVersion；安装包名/关于页随后保持一致。
+   */
+  WriteRegStr SHCTX "${UNINSTALL_REGISTRY_KEY}" "DisplayName" "秋夕-PDF阅读器 @@BUILD_VERSION@@"
+  WriteRegStr SHCTX "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion" "@@BUILD_VERSION@@"
 
   /*
    * 清掉老名字留下的东西：
@@ -508,11 +531,147 @@
   DeleteRegValue SHCTX "Software\Classes\${EXT}\OpenWithProgids" "QiuXi.PDFReader"
   DeleteRegValue SHCTX "Software\Classes\SystemFileAssociations\${EXT}\OpenWithProgids" "QiuXi.PDFReader"
 !macroend
+
+; ============================================================
+; 卸载选项页（26B1V01）：保留用户配置 + 卸载反馈
+;
+; ── 为什么需要 ──────────────────────────────────────────────
+;   · 以前卸载总要保留或总要清理，用户无法选择。现在默认「不保留」，
+;     卸载完成后用户数据被清空，重新安装时会重新看到首次配置页与操作提示；
+;     勾选「保留用户配置」则设置、主题、最近文件、批注与插件都保留。
+;   · 反馈页把用户填写的 Bug/建议 POST 到官网联系端点，由服务器用 vigil
+;     发邮件通知开发者。未填写反馈时不发任何请求；网络失败不影响卸载。
+;
+; ── 仅卸载器编译（BUILD_UNINSTALLER）─────────────────────────
+;   electron-builder 会把本文件编译两遍（安装器 / 卸载器），
+;   变量和函数只在卸载器那一遍声明，避免安装器编译时报「未引用」警告
+;   （NSIS 用 /WX 把 warning 当错误）。
+; ============================================================
+!ifdef BUILD_UNINSTALLER
+  Var qxKeepUserData
+  Var qxKeepCheck
+  Var qxUnFeedbackHandle
+  Var qxUnContactHandle
+  Var qxUnFeedbackText
+  Var qxUnContactText
+
+  /* 自定义卸载欢迎页：替换默认欢迎页，先让用户选「保留用户配置」和填写反馈 */
+  !macro customUnWelcomePage
+    !insertmacro MUI_UNPAGE_WELCOME
+    UninstPage custom un.QxUnOptionsCreate un.QxUnOptionsLeave
+  !macroend
+
+  Function un.QxUnOptionsCreate
+    nsDialogs::Create 1018
+    Pop $R0
+    StrCmp $R0 error 0 +2
+      Abort
+
+    ${NSD_CreateLabel} 0 0 100% 12u "卸载前请确认以下选项："
+    Pop $R0
+
+    ${NSD_CreateCheckbox} 0 16u 100% 28u "保留用户配置（设置、主题、最近文件、批注与插件）$\r$\n不勾选则一并清空；重装后会重新显示首次配置页与操作提示"
+    Pop $qxKeepCheck
+    StrCmp $qxKeepUserData "1" 0 +2
+      ${NSD_Check} $qxKeepCheck
+
+    ${NSD_CreateLabel} 0 52u 100% 12u "卸载反馈（可选）：遇到 Bug 或有改进建议，请写在这里，会随卸载自动发送给开发者"
+    Pop $R0
+    ; ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP | WS_VISIBLE | WS_CHILD
+    nsDialogs::CreateControl EDIT 0x50A00044 0 0 68u 100% 44u ""
+    Pop $qxUnFeedbackHandle
+    ${NSD_SetText} $qxUnFeedbackHandle "$qxUnFeedbackText"
+
+    ${NSD_CreateLabel} 0 118u 100% 12u "联系方式（可选，QQ 或邮箱，方便回访）"
+    Pop $R0
+    ${NSD_CreateText} 0 132u 100% 14u "$qxUnContactText"
+    Pop $qxUnContactHandle
+
+    nsDialogs::Show
+  FunctionEnd
+
+  Function un.QxUnOptionsLeave
+    StrCpy $qxKeepUserData "0"
+    ${NSD_GetState} $qxKeepCheck $R0
+    StrCmp $R0 ${BST_CHECKED} 0 +2
+      StrCpy $qxKeepUserData "1"
+    ${NSD_GetText} $qxUnFeedbackHandle $qxUnFeedbackText
+    ${NSD_GetText} $qxUnContactHandle $qxUnContactText
+    StrCmp $qxUnFeedbackText "" qx_un_fb_skip
+      Call un.QxSubmitFeedback
+    qx_un_fb_skip:
+  FunctionEnd
+
+  /* 把反馈 POST 到官网联系端点；全程静默、带超时，失败不影响卸载。
+     用 Windows 10/11 自带的 curl.exe 直接发送 UTF-16LE 文本文件（服务器按 BOM 转 UTF-8），
+     不再生成并隐藏执行 PowerShell 脚本 —— 避免被 Windows 安全中心拦截，
+     也不会在系统中留下临时脚本。老系统没有 curl.exe 时静默跳过，不影响卸载。 */
+  Function un.QxSubmitFeedback
+    InitPluginsDir
+    FileOpen $R0 "$PLUGINSDIR\qx-feedback.txt" w
+    StrCmp $R0 "" qx_fb_done
+      FileWriteUTF16LE /BOM $R0 "$qxUnFeedbackText$\r$\n---$\r$\n$qxUnContactText$\r$\n---$\r$\nversion=@@BUILD_VERSION@@"
+      FileClose $R0
+      nsExec::ExecToStack '"$SYSDIR\curl.exe" -fsS -m 6 -X POST -H "Content-Type: text/plain; charset=utf-16" --data-binary "@$PLUGINSDIR\qx-feedback.txt" -o "$PLUGINSDIR\qx-feedback-resp.txt" "https://xn--6rso4u4lc86ad09c.top/contact/uninstall-feedback.php"'
+      Pop $R0
+      Pop $R0
+    qx_fb_done:
+  FunctionEnd
+!endif
+
+; ============================================================
+; 完成页启动应用（26B1V01）
+;
+; 默认模板的 StartApp 调用 StdUtils::ExecShellAsUser，在部分 Windows 环境
+; （尤其是从资源管理器/一体机桌面启动时）会阻塞安装器主线程数秒，用户看到
+; 「安装程序 未响应」的 Windows 提示，点完成后迟迟不启动。
+;
+; 改为 ShellExecute 打开当前用户的 explorer.exe 并传入快捷方式：
+;   · ExecShell 立即返回，安装器马上关闭；
+;   · 由普通权限的 explorer 进程代为启动，不会让应用继承管理员令牌。
+; 只在向导版（assisted）编译，oneClick 编译不引用该函数以免 /WX 报未引用。
+; ============================================================
+!ifndef ONE_CLICK
+!ifndef BUILD_UNINSTALLER
+  !macro customFinishPage
+    /*
+     * 函数定义放在宏里（而不是 include 顶层）：$launchLink 由 installer.nsi
+     * 在第 27 行才 Var，include 在其之前被解析，提前写会报未知变量。
+     */
+    Function QxStartApp
+      ExecShell "open" "$WINDIR\explorer.exe" '"$launchLink"'
+    FunctionEnd
+
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_TEXT "运行 秋夕-PDF阅读器"
+    !define MUI_FINISHPAGE_RUN_FUNCTION "QxStartApp"
+    !insertmacro MUI_PAGE_FINISH
+  !macroend
+!endif
+!endif
+
 !macro customUnInstall
   ; 再杀一次进程：万一用户是在应用运行时点的卸载，
   ; 上面 customInit 的 taskkill 不会执行（那是安装路径才走的宏）。
   nsExec::Exec 'taskkill /IM 秋夕-PDF阅读器.exe /T /F'
   Pop $0
+
+  ; ---------- 26B1V01：按卸载页勾选决定是否保留用户配置 ----------
+  ; 未勾选「保留用户配置」时清空 userData（设置/主题/最近文件/批注/插件），
+  ; 重装后会重新显示首次配置页与操作提示；勾选则只清缓存、保留全部数据。
+  ; （check-installer 只放行带下面这行标记的整目录清理）
+  ; ★ 静默卸载（/S，覆盖升级时由安装程序调用）一律保留用户配置，绝不能清档
+  ; perMachine 卸载器上下文是 all-users，$APPDATA 会指向 ProgramData；
+  ; 用户配置实际在当前用户的 Roaming/Local，清理前先切回 current。
+  SetShellVarContext current
+  IfSilent qx_un_keep_userdata
+  StrCmp $qxKeepUserData "1" qx_un_keep_userdata
+  ; [qx-uninstall-clean-userdata]
+  RMDir /r "$APPDATA\秋夕月拾旧-PDF阅读器"
+  RMDir /r "$APPDATA\QXClass"
+  RMDir /r "$LOCALAPPDATA\秋夕月拾旧-PDF阅读器"
+  qx_un_keep_userdata:
+  SetShellVarContext all
 
   ; ★ 真实数据目录（设置 / 最近文件 / 阅读位置 / 缓存）**不能删**（2.1.1.0）。
   ;

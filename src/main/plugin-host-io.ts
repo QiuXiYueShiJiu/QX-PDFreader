@@ -11,14 +11,21 @@
  *   所以用一个没有依赖的中间文件做登记：index 启动时塞进实现，broker 取用。
  */
 
+/** 打开 PDF 的处理器签名：路径 + 可选显示标题。 */
 type PdfOpenHandler = (filePath: string, title?: string) => Promise<void>
 
+/** 全局唯一的处理器，由主进程入口在启动阶段注入。 */
 let openHandler: PdfOpenHandler | null = null
 
+/** 注册「打开 PDF」处理器；重复调用以最后一次为准。 */
 export function setPdfOpenHandler(handler: PdfOpenHandler): void {
   openHandler = handler
 }
 
+/**
+ * 供插件 broker 调用：把插件产出的 PDF 交给宿主应用打开。
+ * 尚未注册处理器时直接抛错，让调用方把失败反馈给插件。
+ */
 export async function openPdfFromPlugin(filePath: string, title?: string): Promise<void> {
   if (!openHandler) throw new Error('应用还没准备好打开文档')
   await openHandler(filePath, title)

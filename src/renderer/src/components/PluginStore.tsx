@@ -28,20 +28,29 @@ const PERMISSION_LABEL: Record<string, string> = {
   'settings.write': '修改设置'
 }
 
+/** 把权限 id 列表翻成中文说明；无权限时明确写「不需要特殊权限」。 */
 function permText(list?: string[]): string {
   if (!list || list.length === 0) return '不需要特殊权限'
   return list.map((p) => PERMISSION_LABEL[p] ?? p).join('、')
 }
 
+/**
+ * 插件商店浮层组件。
+ * 「发现」页：拉取插件库清单，支持来源切换、搜索/分类/排序、安装/更新/详情抽屉；
+ * 「已装」页：展示主进程扫描到的真实插件列表，支持启停与卸载。
+ */
 export function PluginStore(): JSX.Element | null {
+  // 面板可见性与清单状态统一来自 store
   const open = useViewer((s) => s.showPluginStore)
   const setOpen = useViewer((s) => s.setShowPluginStore)
+  // 商店清单：数据、错误、来源、加载中、切换来源
   const shopItems = useViewer((s) => s.pluginShopItems)
   const shopError = useViewer((s) => s.pluginShopError)
   const shopSource = useViewer((s) => s.pluginShopSource)
   const shopLoading = useViewer((s) => s.pluginShopLoading)
   const setShopSource = useViewer((s) => s.setPluginShopSource)
   const loadShop = useViewer((s) => s.loadPluginShop)
+  // 已安装插件与安装/启停/卸载动作
   const installed = useViewer((s) => s.installedPlugins)
   const loadPlugins = useViewer((s) => s.loadPlugins)
   const installFromShop = useViewer((s) => s.installPluginFromShop)
@@ -49,8 +58,10 @@ export function PluginStore(): JSX.Element | null {
   const installLocal = useViewer((s) => s.installPlugin)
   const uninstallPlugin = useViewer((s) => s.uninstallPlugin)
   const setPluginEnabled = useViewer((s) => s.setPluginEnabled)
+  // 插件通用提示文案与忙碌标志
   const note = useViewer((s) => s.pluginNote)
   const busy = useViewer((s) => s.pluginBusy)
+  // 当前分页：发现 / 已装
   const [tab, setTab] = useState<'discover' | 'installed'>('discover')
   /*
    * 商店的检索与排序（B10）。
@@ -69,12 +80,14 @@ export function PluginStore(): JSX.Element | null {
   const [category, setCategory] = useState('全部')
   const [detailId, setDetailId] = useState('')
 
+  // 打开商店时按需加载清单与已装列表；已加载过则不重复拉取
   useEffect(() => {
     if (!open) return
     if (shopItems === null) void loadShop()
     void loadPlugins()
   }, [open, shopItems, loadShop, loadPlugins])
 
+  // 打开期间按 Esc 关闭商店
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent): void => {

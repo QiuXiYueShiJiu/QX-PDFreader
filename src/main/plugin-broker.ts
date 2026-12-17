@@ -146,6 +146,7 @@ let nextRunId = 1
 /** 当前打开的文档（由渲染层推上来，插件只能通过 api.document 读） */
 let currentDocument: { path: string; text: string } = { path: '', text: '' }
 
+/** 更新插件可读取的当前文档缓存（路径 + 提取后的纯文本）。 */
 export function setCurrentDocument(path: string, text: string): void {
   currentDocument = { path, text }
 }
@@ -283,10 +284,12 @@ export function stopPlugin(pluginId: string): void {
   }
 }
 
+/** 停止并关闭所有正在运行的插件宿主进程（应用退出时调用）。 */
 export function stopAllHosts(): void {
   for (const id of [...hosts.keys()]) stopPlugin(id)
 }
 
+/** 清除激活超时定时器（激活完成或进程退出时调用）。 */
 function clearActivateTimer(handle: HostHandle): void {
   if (handle.activateTimer) {
     clearTimeout(handle.activateTimer)
@@ -294,6 +297,7 @@ function clearActivateTimer(handle: HostHandle): void {
   }
 }
 
+/** 结束本次激活等待：有 error 则拒绝 Promise，否则 resolve。 */
 function settleActivation(handle: HostHandle, error?: Error): void {
   clearActivateTimer(handle)
   const activation = handle.activation
@@ -303,6 +307,7 @@ function settleActivation(handle: HostHandle, error?: Error): void {
   else activation.resolve()
 }
 
+/** 向插件宿主进程发送一条指令消息（进程已停止或发送失败时静默处理）。 */
 function postToHost(handle: HostHandle, message: HostInbound): void {
   if (handle.stopping) return
   try {
@@ -312,6 +317,7 @@ function postToHost(handle: HostHandle, message: HostInbound): void {
   }
 }
 
+/** 宿主进程退出处理：区分主动停止与异常崩溃，清理命令表并通知等待中的激活。 */
 function onHostExit(handle: HostHandle, exitCode: number): void {
   // 主动 stop 的 exit 不再当成崩溃；已经被新 handle 替换的旧进程也忽略
   if (handle.stopping || hosts.get(handle.spec.id) !== handle) return
@@ -366,6 +372,7 @@ function onHostMessage(handle: HostHandle, message: HostOutbound): void {
   }
 }
 
+/** 登记插件注册的命令（完整 id 为 pluginId:commandId），并广播给渲染层。 */
 function handleCommandRegistered(handle: HostHandle, message: CommandRegisteredMessage): void {
   if (handle.stopping) return
   const { commandId, label } = message
@@ -378,6 +385,7 @@ function handleCommandRegistered(handle: HostHandle, message: CommandRegisteredM
   commandIndex.set(fullId, { id: fullId, label, pluginId: handle.spec.id })
 }
 
+/** 按 runId 找到等待中的命令调用，回填成功值或错误。 */
 function handleCommandResult(handle: HostHandle, message: CommandResultMessage): void {
   const run = handle.pendingRuns.get(message.runId)
   if (!run) return
@@ -394,6 +402,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 处理插件发来的 api 调用消息：校验格式后转交 executeApi，并回复结果。 */
 async function handleApiCall(handle: HostHandle, message: ApiCallMessage): Promise<void> {
   const callId = message.callId
   const reply = (ok: boolean, value?: unknown, error?: string): void => {
@@ -429,6 +438,10 @@ async function handleApiCall(handle: HostHandle, message: ApiCallMessage): Promi
   }
 }
 
+/**
+ * 插件权限的执行中心：按 fn 名称分发到对应能力，
+ * 所有能力在真正执行前都会按 manifest 中的 permissions / allowedHosts 再校验。
+ */
 async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Promise<unknown> {
   switch (fn) {
     case 'document.getPath':
@@ -697,6 +710,7 @@ function isHostAllowed(hostname: string, extra: string[]): boolean {
   )
 }
 
+/** 联网取文本：只允许 https 且主机名在 allowedHosts 白名单内，并限制超时与响应体大小。 */
 async function fetchText(spec: PluginHostSpec, rawUrl: unknown): Promise<string> {
   if (typeof rawUrl !== 'string' || !rawUrl) throw new Error('net.fetchText 需要 URL 字符串')
 
@@ -783,11 +797,13 @@ function storageKey(raw: unknown): string {
   return raw
 }
 
+/** 插件私有存储文件路径（先校验 id 合法，防止路径穿越）。 */
 function storagePath(pluginId: string): string {
   if (!ID_RE.test(pluginId)) throw new Error('插件 id 不合法，拒绝访问存储')
   return join(app.getPath('userData'), 'plugin-storage', `${pluginId}.json`)
 }
 
+/** 读取插件私有键值存储；缺失或损坏时返回空对象。 */
 function readStorage(pluginId: string): Record<string, unknown> {
   try {
     const raw = JSON.parse(readFileSync(storagePath(pluginId), 'utf8')) as Record<string, unknown>
@@ -798,6 +814,7 @@ function readStorage(pluginId: string): Record<string, unknown> {
   }
 }
 
+/** 写入插件私有存储（限制整文件大小并采用原子替换）。 */
 function writeStorage(pluginId: string, data: Record<string, unknown>): void {
   const target = storagePath(pluginId)
   const raw = JSON.stringify(data, null, 2)
@@ -821,10 +838,12 @@ export interface HostedCommand {
   pluginId: string
 }
 
+/** 列出所有已注册的插件命令（返回副本，供渲染层渲染工具按钮）。 */
 export function listHostedCommands(): HostedCommand[] {
   return [...commandIndex.values()].map((entry) => ({ ...entry }))
 }
 
+/** 按命令 id（<pluginId>:<localId>）查找插件命令归属；不存在返回 null。 */
 export function findHostedCommand(commandId: string): HostedCommand | null {
   return commandIndex.get(commandId) ?? null
 }

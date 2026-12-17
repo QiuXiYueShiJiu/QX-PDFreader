@@ -74,6 +74,11 @@ export interface TouchGestureOptions {
   allowDoubleTap?: () => boolean
 }
 
+/**
+ * 绑定触摸手势：双指捏合缩放、拖动平移与双击放大（可选由 allowDoubleTap 拦截）。
+ * @param targetRef 手势监听元素
+ * @param options 手势回调与行为开关（见 TouchGestureOptions）
+ */
 export function useTouchGestures(
   targetRef: React.RefObject<HTMLElement>,
   options: TouchGestureOptions

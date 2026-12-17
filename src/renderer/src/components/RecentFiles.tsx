@@ -28,7 +28,11 @@ interface RecentFilesProps {
   onRemove?: (filePath: string) => void
 }
 
-/** 导出形式与同目录的 Sidebar / Toolbar / RightPanel 保持一致，统一用具名导出 */
+/**
+ * 最近文件列表组件（受控）。
+ * 展示文件名/页码/相对时间，并提供在文件夹显示、系统程序打开、移除等操作；
+ * 打开新文件失败时会脱敏上报错误并给出可行动提示。
+ */
 export function RecentFiles({ items, onOpen, onRemove }: RecentFilesProps): JSX.Element {
   /** 等待系统面板 / 快捷键返回时禁掉按钮，防止连点弹出多个系统对话框 */
   const [busy, setBusy] = useState(false)
@@ -43,6 +47,7 @@ export function RecentFiles({ items, onOpen, onRemove }: RecentFilesProps): JSX.
     }
   }, [])
 
+  /** 弹系统文件框选择 PDF 并打开（新文件从第 1 页开始）；需处理组件中途卸载。 */
   async function runPick(): Promise<void> {
     const api = window.pdfApp
     if (!api) {

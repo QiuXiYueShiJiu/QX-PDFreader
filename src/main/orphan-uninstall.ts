@@ -19,14 +19,15 @@
  *   一次拿到全部子键与值，再在内存里切块解析 —— 三次进程调用搞定。
  */
 
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { dirname, normalize } from 'node:path'
 
 /** 历史上出现过的安装目录（比较前统一 normalize，见 normalizeDir） */
 const LEGACY_INSTALL_DIRS = [
   'C:\\Program Files\\QiuXiPDFReader',
-  'C:\Program Files\QiuXiPDFReader\\QXPDFReader',
-  'C:\Program Files\QiuXiPDFReader',
+  'C:\\Program Files\\QiuXiPDFReader\\QXPDFReader',
+  'C:\\Program Files\\秋夕-教学软件\\QXClass',
 ]
 
 const UNINSTALL_ROOTS = [
@@ -42,23 +43,34 @@ export interface OrphanEntry {
   installLocation: string
 }
 
+/** 目录比较用归一化：去首尾空白、去尾部分隔符、小写化。 */
 function normalizeDir(value: string): string {
   return normalize(value.trim())
     .replace(/[\\/]+$/, '')
     .toLowerCase()
 }
 
+/** 当前 exe 所在目录（已归一化，用于识别「旧安装目录残留」）。 */
 function currentInstallDir(): string {
   return normalizeDir(dirname(process.execPath))
 }
 
-function reg(args: string[]): string {
+const execFileAsync = promisify(execFile)
+
+/**
+ * 异步调用 reg.exe 并返回标准输出；失败返回空串。
+ * ★ 必须异步：扫描 Uninstall 注册表可能耗时数秒，同步 execFileSync 会卡死主进程，
+ *   让窗口在启动后 2~3 秒突然「未响应」（26B1V01 用户反馈的完成页后卡顿之一）。
+ */
+async function reg(args: string[]): Promise<string> {
   try {
-    return execFileSync('reg.exe', args, {
+    const { stdout } = await execFileAsync('reg.exe', args, {
       encoding: 'utf8',
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 6000,
+      maxBuffer: 16 * 1024 * 1024,
     })
+    return String(stdout ?? '')
   } catch {
     return ''
   }
@@ -80,8 +92,8 @@ interface RawKey {
 }
 
 /** 一次 reg query <root> /s，把输出切成「键 → 值」 */
-function scanRoot(root: string): RawKey[] {
-  const out = reg(['query', root, '/s'])
+async function scanRoot(root: string): Promise<RawKey[]> {
+  const out = await reg(['query', root, '/s'])
   if (!out) return []
   const fullRoot = expandRoot(root).toLowerCase()
   const result: RawKey[] = []
@@ -116,13 +128,14 @@ function scanRoot(root: string): RawKey[] {
 }
 
 /** 扫出所有「InstallLocation 指向已知旧目录」的卸载项 */
-export function listOrphanUninstallEntries(): OrphanEntry[] {
+export async function listOrphanUninstallEntries(): Promise<OrphanEntry[]> {
+  if (process.platform !== 'win32') return []
   const current = currentInstallDir()
   const legacy = new Set(LEGACY_INSTALL_DIRS.map(normalizeDir))
   const found: OrphanEntry[] = []
 
   for (const root of UNINSTALL_ROOTS) {
-    for (const entry of scanRoot(root)) {
+    for (const entry of await scanRoot(root)) {
       const loc = entry.values.get('InstallLocation')
       if (!loc) continue
       const norm = normalizeDir(loc)
@@ -140,11 +153,12 @@ export function listOrphanUninstallEntries(): OrphanEntry[] {
 }
 
 /** 删除扫出来的孤儿项；用「再查一次是否还在」判定，不信返回码 */
-export function cleanOrphanUninstallEntries(): OrphanEntry[] {
+export async function cleanOrphanUninstallEntries(): Promise<OrphanEntry[]> {
+  if (process.platform !== 'win32') return []
   const removed: OrphanEntry[] = []
-  for (const entry of listOrphanUninstallEntries()) {
-    reg(['delete', `${entry.root}\\${entry.key}`, '/f'])
-    if (!reg(['query', `${entry.root}\\${entry.key}`])) removed.push(entry)
+  for (const entry of await listOrphanUninstallEntries()) {
+    await reg(['delete', `${entry.root}\\${entry.key}`, '/f'])
+    if (!(await reg(['query', `${entry.root}\\${entry.key}`]))) removed.push(entry)
   }
   return removed
 }

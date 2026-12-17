@@ -23,7 +23,12 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 
 /** 把磁盘路径转成 pdf-file:// URL（冒号不能编码，理由见 DocumentView.toPdfUrl） */
 function toPdfUrl(filePath: string): string {
-  const normalized = filePath.replace(/\\/g, '/')
+  /*
+   * 去掉开头的斜杠再拼到 pdf-file:/// 后面。
+   * POSIX 绝对路径 /home/a.pdf 若原样拼接会得到 pdf-file:////home/a.pdf，
+   * Chromium 会把第一段 home 当成主机名并转成小写（/home 变 /Home 就 404）。
+   */
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '')
   const encoded = normalized
     .split('/')
     .map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':'))
@@ -589,6 +594,7 @@ export interface PdfMetadata {
   producer: string
 }
 
+/** 读取 PDF 元数据（Title/Author/Subject/Keywords/Creator/Producer），缺失字段补空串。 */
 export async function readMetadata(doc: PDFDocumentProxy): Promise<PdfMetadata> {
   try {
     const meta = await doc.getMetadata()

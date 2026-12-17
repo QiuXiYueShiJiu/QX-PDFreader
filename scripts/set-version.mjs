@@ -25,10 +25,10 @@ import { readFileSync, writeFileSync } from 'node:fs'
 
 /** 应用显示名（与 package.json 的 productName 保持一致） */
 const PRODUCT = '秋夕-PDF阅读器'
-/** 三段式，给 npm / semver */
-const SEMVER = '2.2.1'
-/** 四段式，写进 exe 属性、也用于安装包文件名 */
-const WIN_VERSION = '2.2.1.0'
+/** 三段式，给 npm / semver（26S1V01 不满足 semver 规范，这里取对应的数字三段式） */
+const SEMVER = '26.2.1'
+/** 展示型版本号，写进界面、安装包文件名与 exe 版本信息 */
+const WIN_VERSION = '26B1V02'
 
 const path = 'package.json'
 const pkg = JSON.parse(readFileSync(path, 'utf8'))
@@ -38,6 +38,9 @@ pkg.buildVersion = WIN_VERSION
 
 pkg.build ??= {}
 pkg.build.nsis ??= {}
+/* electron-builder 的 NSIS 与版本信息从 build 配置读 buildVersion，这里同步一份 */
+pkg.build.buildVersion = WIN_VERSION
+pkg.build.nsis.uninstallDisplayName = `${PRODUCT} ${WIN_VERSION}`
 pkg.build.nsis.artifactName = `${PRODUCT}-${WIN_VERSION}-安装程序.\${ext}`
 
 writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8')
