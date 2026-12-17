@@ -18,7 +18,7 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { copyFile, mkdir, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -147,7 +147,15 @@ function startMenuShortcutPath(): string {
   )
 }
 
-/** 覆盖安装前先结束占用旧程序文件的进程（排除安装器自身 PID） */
+/**
+ * 覆盖安装前先结束占用旧程序文件的进程。
+ *
+ * 注意：安装器自己也是「秋夕-PDF阅读器.exe」（跑在临时目录），而且它的
+ * renderer / GPU / utility 子进程同样是这个映像名。只用
+ * `taskkill /IM ... /FI "PID ne 自身"` 会把安装器自己的子进程一起杀掉，
+ * 界面直接变白/崩溃。这里用 app.getAppMetrics() 取到本进程树的全部 PID
+ * 逐个排除，只结束旧安装目录里跑着的阅读器进程。
+ */
 async function stopRunningApp(installedExe: string): Promise<void> {
   if (process.platform !== 'win32') return
   if (!existsSync(installedExe)) return
@@ -156,25 +164,49 @@ async function stopRunningApp(installedExe: string): Promise<void> {
       windowsHide: true,
       timeout: 4000
     }).catch(() => undefined)
-    await execFileAsync(
-      'taskkill.exe',
-      ['/FI', `PID ne ${process.pid}`, '/IM', EXE_NAME, '/F'],
-      { windowsHide: true, timeout: 4000 }
-    ).catch(() => undefined)
-    await new Promise((r) => setTimeout(r, 600))
+    const ownPids = new Set<number>([process.pid])
+    try {
+      for (const metric of app.getAppMetrics()) ownPids.add(metric.pid)
+    } catch {
+      /* 拿不到指标时至少排除主进程 */
+    }
+    const args = ['/IM', EXE_NAME, '/F']
+    for (const pid of ownPids) args.push('/FI', `PID ne ${pid}`)
+    await execFileAsync('taskkill.exe', args, {
+      windowsHide: true,
+      timeout: 4000
+    }).catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 700))
   } catch {
     /* 没有运行中的旧进程很正常 */
   }
 }
 
+/** 复制单个文件并在文件被占用/杀毒软件短暂锁定时重试，避免一次瞬态失败让安装中止 */
+async function copyFileWithRetry(src: string, dest: string): Promise<void> {
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await copyFile(src, dest)
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 150 * (attempt + 1)))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
 /**
- * 把安装临时目录里的程序文件部署到目标目录（覆盖旧版本）。
+ * 把安装临时目录里的程序文件复制到目标目录（覆盖旧版本）。
  *
- * 26B1V02 重发版提速关键：
- *   安装包解压到 %TEMP%，目标目录通常在同一个盘（C:）。
- *   同盘 rename 只改目录项、不搬运 366 MB 数据，几乎是瞬时的；
- *   只有跨盘或文件被占用（rename 抛错）时才退回复制。
- *   以前一律 copyFile，等于把 366 MB 完整再写一遍，安装点击后要等很久。
+ * 26B1V02 修正：这里**只能复制，不能移动（rename）**。
+ *   安装器界面本身就跑在临时目录里的那份程序中，之前为了省时间把源文件 rename
+ *   到目标目录，会把正在运行的 resources/app.asar 直接搬走：一旦某一步失败
+ *   （例如目标目录里的旧文件被占用），源目录已不完整，用户再点「开始安装」
+ *   就会报 ENOENT ...\Temp\nsXXXX.tmp\app\resources\app.asar。
+ *   改成只读复制后源目录始终保持完整，可以反复重试，也避免了运行中程序被拆空。
+ *   为弥补复制耗时，采用 4 路并发并逐文件按体积汇报进度。
  */
 async function installFiles(
   sourceDir: string,
@@ -183,30 +215,46 @@ async function installFiles(
 ): Promise<{ files: number; bytes: number }> {
   await mkdir(targetDir, { recursive: true })
   const files = await listFiles(sourceDir)
+  if (files.length === 0 || !existsSync(join(sourceDir, 'resources', 'app.asar'))) {
+    throw new Error('安装源文件不完整（缺少 resources/app.asar），请关闭本窗口后重新运行安装包')
+  }
   const totalBytes = Math.max(1, files.reduce((sum, item) => sum + item.size, 0))
   let bytes = 0
   let processed = 0
   let done = 0
   let lastPercent = -1
-  for (const file of files) {
-    const src = join(sourceDir, file.rel)
-    const dest = join(targetDir, file.rel)
-    await mkdir(dirname(dest), { recursive: true })
-    try {
-      await rename(src, dest)
-    } catch {
-      await copyFile(src, dest)
-      /* 源文件留着交给 NSIS 退出时统一清理，避免占用导致失败 */
-    }
-    bytes += file.size
-    processed += file.size
-    done += 1
+
+  const report = (force = false): void => {
     const percent = Math.min(96, Math.round((processed / totalBytes) * 96))
-    if (percent !== lastPercent || done === files.length) {
-      lastPercent = percent
-      onProgress(done, files.length, processed, totalBytes)
+    if (!force && percent === lastPercent) return
+    lastPercent = percent
+    onProgress(done, files.length, processed, totalBytes)
+  }
+
+  let cursor = 0
+  const worker = async (): Promise<void> => {
+    while (cursor < files.length) {
+      const index = cursor
+      cursor += 1
+      const file = files[index]
+      const src = join(sourceDir, file.rel)
+      const dest = join(targetDir, file.rel)
+      await mkdir(dirname(dest), { recursive: true })
+      try {
+        await copyFileWithRetry(src, dest)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(`写入 ${file.rel} 失败：${reason}`)
+      }
+      bytes += file.size
+      processed += file.size
+      done += 1
+      report(done === files.length)
     }
   }
+
+  const concurrency = Math.min(4, files.length)
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
   return { files: done, bytes }
 }
 
@@ -601,7 +649,7 @@ function registerUninstallIpc(): void {
  * 在 app ready 后创建独立窗口；主阅读器的初始化完全不会执行。
  */
 export async function runInstallerMode(options: InstallerModeOptions): Promise<void> {
-  /* 必须在任何文件移动前读一次：安装时源文件会被 rename 到目标目录 */
+  /* 启动时先缓存版本号：安装过程中源目录可能被外部清理，之后不再依赖它 */
   cachedVersion = displayVersion()
 
   /*
