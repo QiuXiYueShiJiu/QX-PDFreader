@@ -18,9 +18,10 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { request as httpsRequest } from 'node:https'
@@ -50,9 +51,12 @@ interface Progress {
 
 let installerWindow: BrowserWindow | null = null
 let busy = false
+/** 启动时缓存的展示版本号：安装过程中源文件会被移走，之后不能再读 app.asar */
+let cachedVersion = ''
 
 /** 读取展示型版本号（26B1V02）：package.json.buildVersion 优先，兼容 build-info.json */
 function displayVersion(): string {
+  if (cachedVersion) return cachedVersion
   try {
     const pkg = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')) as {
       buildVersion?: string
@@ -80,14 +84,24 @@ function sendProgress(p: Progress): void {
   }
 }
 
-/** 递归列出源目录里的全部文件（相对路径），用于复制与进度统计 */
-async function listFiles(root: string, prefix = ''): Promise<string[]> {
-  const out: string[] = []
+interface SourceFile {
+  /** 相对源目录的路径 */
+  rel: string
+  /** 字节数，用于按体积计算进度 */
+  size: number
+}
+
+/** 递归列出源目录里的全部文件（相对路径 + 大小），用于移动与进度统计 */
+async function listFiles(root: string, prefix = ''): Promise<SourceFile[]> {
+  const out: SourceFile[] = []
   const entries = await readdir(join(root, prefix), { withFileTypes: true })
   for (const entry of entries) {
     const rel = prefix ? `${prefix}\\${entry.name}` : entry.name
     if (entry.isDirectory()) out.push(...(await listFiles(root, rel)))
-    else if (entry.isFile()) out.push(rel)
+    else if (entry.isFile()) {
+      const info = await stat(join(root, rel)).catch(() => null)
+      out.push({ rel, size: info?.size ?? 0 })
+    }
   }
   return out
 }
@@ -153,34 +167,104 @@ async function stopRunningApp(installedExe: string): Promise<void> {
   }
 }
 
-/** 把安装临时目录完整复制到目标目录，覆盖旧版本文件 */
-async function installFiles(sourceDir: string, targetDir: string): Promise<{ files: number; bytes: number }> {
+/**
+ * 把安装临时目录里的程序文件部署到目标目录（覆盖旧版本）。
+ *
+ * 26B1V02 重发版提速关键：
+ *   安装包解压到 %TEMP%，目标目录通常在同一个盘（C:）。
+ *   同盘 rename 只改目录项、不搬运 366 MB 数据，几乎是瞬时的；
+ *   只有跨盘或文件被占用（rename 抛错）时才退回复制。
+ *   以前一律 copyFile，等于把 366 MB 完整再写一遍，安装点击后要等很久。
+ */
+async function installFiles(
+  sourceDir: string,
+  targetDir: string,
+  onProgress: (done: number, total: number, processedBytes: number, totalBytes: number) => void
+): Promise<{ files: number; bytes: number }> {
   await mkdir(targetDir, { recursive: true })
-  const rels = await listFiles(sourceDir)
+  const files = await listFiles(sourceDir)
+  const totalBytes = Math.max(1, files.reduce((sum, item) => sum + item.size, 0))
   let bytes = 0
+  let processed = 0
   let done = 0
   let lastPercent = -1
-  for (const rel of rels) {
-    const src = join(sourceDir, rel)
-    const dest = join(targetDir, rel)
+  for (const file of files) {
+    const src = join(sourceDir, file.rel)
+    const dest = join(targetDir, file.rel)
     await mkdir(dirname(dest), { recursive: true })
-    await copyFile(src, dest)
-    const info = await stat(src).catch(() => null)
-    bytes += info?.size ?? 0
+    try {
+      await rename(src, dest)
+    } catch {
+      await copyFile(src, dest)
+      /* 源文件留着交给 NSIS 退出时统一清理，避免占用导致失败 */
+    }
+    bytes += file.size
+    processed += file.size
     done += 1
-    const percent = Math.min(96, Math.round((done / Math.max(1, rels.length)) * 96))
-    if (percent !== lastPercent) {
+    const percent = Math.min(96, Math.round((processed / totalBytes) * 96))
+    if (percent !== lastPercent || done === files.length) {
       lastPercent = percent
-      sendProgress({
-        stage: 'copy',
-        percent,
-        done,
-        total: rels.length,
-        text: `正在复制程序文件…（${done}/${rels.length}）`
-      })
+      onProgress(done, files.length, processed, totalBytes)
     }
   }
   return { files: done, bytes }
+}
+
+/** .reg 文件里的字符串值转义：反斜杠与双引号都要加转义 */
+function regEscape(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+/** 用一次 reg import 写入整段卸载信息（比逐条 reg add 启动 10 次进程快得多） */
+async function writeUninstallRegistry(
+  targetDir: string,
+  installedExe: string,
+  bytes: number
+): Promise<string[]> {
+  const warnings: string[] = []
+  const exeQuoted = `"${installedExe}"`
+  const values: Array<[string, string, string]> = [
+    ['DisplayName', 'REG_SZ', APP_NAME],
+    ['DisplayVersion', 'REG_SZ', displayVersion()],
+    ['Publisher', 'REG_SZ', PUBLISHER],
+    ['InstallLocation', 'REG_SZ', targetDir],
+    ['DisplayIcon', 'REG_SZ', `${installedExe},0`],
+    ['UninstallString', 'REG_SZ', `${exeQuoted} --uninstall`],
+    ['URLInfoAbout', 'REG_SZ', 'https://xn--6rso4u4lc86ad09c.top/pdf/'],
+    ['NoModify', 'REG_DWORD', '1'],
+    ['NoRepair', 'REG_DWORD', '1'],
+    ['EstimatedSize', 'REG_DWORD', String(Math.max(1, Math.round(bytes / 1024)))]
+  ]
+  const keyPath = UNINSTALL_KEY.replace(/^HKLM\\/i, 'HKEY_LOCAL_MACHINE\\')
+  const lines = ['Windows Registry Editor Version 5.00', '', `[${keyPath}]`]
+  for (const [name, type, value] of values) {
+    lines.push(
+      type === 'REG_DWORD'
+        ? `"${name}"=dword:${Number(value).toString(16).padStart(8, '0')}`
+        : `"${name}"="${regEscape(value)}"`
+    )
+  }
+  const regFile = join(tmpdir(), `qx-uninstall-${process.pid}-${Date.now()}.reg`)
+  let imported = false
+  try {
+    /* 注册表文件必须是带 BOM 的 UTF-16LE，否则中文（产品名/安装路径）会乱码 */
+    const content = `\ufeff${lines.join('\r\n')}\r\n`
+    await writeFile(regFile, Buffer.from(content, 'utf16le'))
+    imported = await reg(['import', regFile])
+  } catch {
+    imported = false
+  } finally {
+    await unlink(regFile).catch(() => undefined)
+  }
+  if (!imported) {
+    /* 兜底：退回逐条 reg add，保证卸载项一定写得进去 */
+    await reg(['add', UNINSTALL_KEY, '/f'])
+    for (const [name, type, value] of values) {
+      const ok = await reg(['add', UNINSTALL_KEY, '/v', name, '/t', type, '/d', value, '/f'])
+      if (!ok) warnings.push(`写入注册表失败：${name}`)
+    }
+  }
+  return warnings
 }
 
 /** 发送卸载反馈（UTF-8 JSON），失败静默；最多等 8 秒 */
@@ -272,16 +356,29 @@ function scheduleSelfDelete(installDir: string): void {
   }
 }
 
+/** 安装器窗口/任务栏图标：与主程序、安装包使用同一份应用图标 */
+function installerWindowIcon(): string | undefined {
+  const candidates =
+    process.platform === 'win32'
+      ? [join(process.resourcesPath, 'icon.ico'), join(app.getAppPath(), 'build', 'icon.ico')]
+      : [join(process.resourcesPath, 'icon.png'), join(app.getAppPath(), 'build', 'icon.png')]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
 function createInstallerWindow(mode: 'installer' | 'uninstall'): BrowserWindow {
   const win = new BrowserWindow({
-    width: 880,
+    width: 840,
     height: 620,
     resizable: false,
     maximizable: false,
     fullscreenable: false,
     frame: false,
     show: false,
-    backgroundColor: '#f5f1e8',
+    backgroundColor: '#eaf4ff',
+    icon: installerWindowIcon(),
     title: mode === 'uninstall' ? `${APP_NAME} 卸载程序` : `${APP_NAME} 安装程序`,
     webPreferences: {
       preload: join(app.getAppPath(), 'out', 'preload', 'index.cjs'),
@@ -372,7 +469,16 @@ function registerInstallerIpc(sourceDir: string): void {
       sendProgress({ stage: 'prepare', percent: 1, text: '正在准备安装…' })
       await stopRunningApp(installedExe)
 
-      const { bytes } = await installFiles(source, targetDir)
+      const { bytes } = await installFiles(source, targetDir, (done, total, processedBytes, totalBytes) => {
+        const percent = Math.min(96, Math.round((processedBytes / totalBytes) * 96))
+        sendProgress({
+          stage: 'copy',
+          percent,
+          done,
+          total,
+          text: `正在写入程序文件…（${done}/${total}）`
+        })
+      })
 
       sendProgress({ stage: 'shortcuts', percent: 97, text: '正在创建快捷方式…' })
       if (data.desktopShortcut !== false) {
@@ -387,24 +493,7 @@ function registerInstallerIpc(sourceDir: string): void {
       }
 
       sendProgress({ stage: 'registry', percent: 99, text: '正在写入卸载信息…' })
-      const exeQuoted = `"${installedExe}"`
-      const values: Array<[string, string, string]> = [
-        ['DisplayName', 'REG_SZ', APP_NAME],
-        ['DisplayVersion', 'REG_SZ', displayVersion()],
-        ['Publisher', 'REG_SZ', PUBLISHER],
-        ['InstallLocation', 'REG_SZ', targetDir],
-        ['DisplayIcon', 'REG_SZ', `${installedExe},0`],
-        ['UninstallString', 'REG_SZ', `${exeQuoted} --uninstall`],
-        ['URLInfoAbout', 'REG_SZ', 'https://xn--6rso4u4lc86ad09c.top/pdf/'],
-        ['NoModify', 'REG_DWORD', '1'],
-        ['NoRepair', 'REG_DWORD', '1'],
-        ['EstimatedSize', 'REG_DWORD', String(Math.max(1, Math.round(bytes / 1024)))]
-      ]
-      await reg(['add', UNINSTALL_KEY, '/f'])
-      for (const [name, type, value] of values) {
-        const ok = await reg(['add', UNINSTALL_KEY, '/v', name, '/t', type, '/d', value, '/f'])
-        if (!ok) warnings.push(`写入注册表失败：${name}`)
-      }
+      warnings.push(...(await writeUninstallRegistry(targetDir, installedExe, bytes)))
 
       sendProgress({ stage: 'done', percent: 100, text: '安装完成' })
       return { ok: true, path: installedExe, warnings }
@@ -512,6 +601,9 @@ function registerUninstallIpc(): void {
  * 在 app ready 后创建独立窗口；主阅读器的初始化完全不会执行。
  */
 export async function runInstallerMode(options: InstallerModeOptions): Promise<void> {
+  /* 必须在任何文件移动前读一次：安装时源文件会被 rename 到目标目录 */
+  cachedVersion = displayVersion()
+
   /*
    * 安装器需要一个临时 userData，避免在用户真正的配置目录里留下
    * Electron 缓存（尤其是卸载时刚清完配置又被写回来）。必须在 ready 前设置。

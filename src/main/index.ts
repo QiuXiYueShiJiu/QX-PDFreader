@@ -68,6 +68,8 @@ import { ensureShellThumb } from './shell-thumb'
  *   同一个可执行文件带 `--installer-mode`（安装包解压到临时目录后启动）或
  *   `--uninstall`（已安装程序带参数启动）时，只跑安装/卸载界面与文件操作，
  *   不初始化阅读器（单实例锁、协议、主窗口、插件、守护进程全都不启动）。
+ *   正常启动现在由 entry.ts 直接加载本文件，这里的分支只在有人直接运行
+ *   out/main/index.js 时兜底。
  */
 const QX_INSTALLER_MODE = process.argv.includes('--installer-mode')
 const QX_UNINSTALL_MODE =

@@ -10,3 +10,9 @@ declare module '*?url' {
   const url: string
   export default url
 }
+
+/** 动态 import 的 CSS 文件（main.tsx 按模式按需加载样式） */
+declare module '*.css' {
+  const css: string
+  export default css
+}

@@ -2,7 +2,7 @@
   "name": "QXClass",
   "version": "26.2.1",
   "description": "秋夕-PDF阅读器 —— 面向教学一体机的双栏批注式 PDF 阅读工具",
-  "main": "./out/main/index.js",
+  "main": "./out/main/entry.js",
   "author": "秋夕月拾旧",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
@@ -189,6 +189,14 @@
       {
         "from": "build/guard/QiuXiGuard.exe",
         "to": "guard/QiuXiGuard.exe"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "productName": "秋夕-PDF阅读器",

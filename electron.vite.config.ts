@@ -22,6 +22,8 @@ export default defineConfig({
          * 依赖仍按外部模块处理，host 产物是 CJS，和主进程一致。
          */
         input: {
+          /* 轻量外层入口：只按启动模式动态加载 installer-mode 或 index */
+          entry: resolve('src/main/entry.ts'),
           index: resolve('src/main/index.ts'),
           'plugin-host': resolve('src/main/plugin-host.ts')
         }
