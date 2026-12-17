@@ -213,49 +213,70 @@ async function installFiles(
   targetDir: string,
   onProgress: (done: number, total: number, processedBytes: number, totalBytes: number) => void
 ): Promise<{ files: number; bytes: number }> {
-  await mkdir(targetDir, { recursive: true })
-  const files = await listFiles(sourceDir)
-  if (files.length === 0 || !existsSync(join(sourceDir, 'resources', 'app.asar'))) {
-    throw new Error('安装源文件不完整（缺少 resources/app.asar），请关闭本窗口后重新运行安装包')
-  }
-  const totalBytes = Math.max(1, files.reduce((sum, item) => sum + item.size, 0))
-  let bytes = 0
-  let processed = 0
-  let done = 0
-  let lastPercent = -1
-
-  const report = (force = false): void => {
-    const percent = Math.min(96, Math.round((processed / totalBytes) * 96))
-    if (!force && percent === lastPercent) return
-    lastPercent = percent
-    onProgress(done, files.length, processed, totalBytes)
-  }
-
-  let cursor = 0
-  const worker = async (): Promise<void> => {
-    while (cursor < files.length) {
-      const index = cursor
-      cursor += 1
-      const file = files[index]
-      const src = join(sourceDir, file.rel)
-      const dest = join(targetDir, file.rel)
-      await mkdir(dirname(dest), { recursive: true })
-      try {
-        await copyFileWithRetry(src, dest)
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        throw new Error(`写入 ${file.rel} 失败：${reason}`)
-      }
-      bytes += file.size
-      processed += file.size
-      done += 1
-      report(done === files.length)
+  /*
+   * ★ 关键（26B1V02 修正 96% 处 ENOENT app.asar）：
+   *
+   * Electron 默认给 Node 的 fs 套了一层 asar 虚拟文件系统：路径里只要出现
+   * `.asar`，就会被当成「asar 归档内部路径」处理，而不是磁盘上的普通文件。
+   * 因此 fs.copyFile('...\resources\app.asar', dest) 根本不会去复制这个归档
+   * 文件本身，而是到归档里找空路径，直接抛：
+   *     ENOENT,  not found in ...\resources\app.asar
+   * fs.stat 也会把它当目录、体积报成 0（所以按体积算的进度恰好卡在 app.asar
+   * 附近停止，看起来像「到 96% 才出错」，其实是必然失败，重试也不会好）。
+   *
+   * process.noAsar = true 会临时关闭这层拦截，让 stat/readdir/copyFile 全部
+   * 走真实文件系统；安装期间不加载任何 asar 内资源，结束后立刻恢复。
+   * （本函数只做「临时目录 → 安装目录」的纯文件拷贝，不涉及 asar 虚拟路径。）
+   */
+  const prevNoAsar = process.noAsar
+  process.noAsar = true
+  try {
+    await mkdir(targetDir, { recursive: true })
+    const files = await listFiles(sourceDir)
+    if (files.length === 0 || !existsSync(join(sourceDir, 'resources', 'app.asar'))) {
+      throw new Error('安装源文件不完整（缺少 resources/app.asar），请关闭本窗口后重新运行安装包')
     }
-  }
+    const totalBytes = Math.max(1, files.reduce((sum, item) => sum + item.size, 0))
+    let bytes = 0
+    let processed = 0
+    let done = 0
+    let lastPercent = -1
 
-  const concurrency = Math.min(4, files.length)
-  await Promise.all(Array.from({ length: concurrency }, () => worker()))
-  return { files: done, bytes }
+    const report = (force = false): void => {
+      const percent = Math.min(96, Math.round((processed / totalBytes) * 96))
+      if (!force && percent === lastPercent) return
+      lastPercent = percent
+      onProgress(done, files.length, processed, totalBytes)
+    }
+
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (cursor < files.length) {
+        const index = cursor
+        cursor += 1
+        const file = files[index]
+        const src = join(sourceDir, file.rel)
+        const dest = join(targetDir, file.rel)
+        await mkdir(dirname(dest), { recursive: true })
+        try {
+          await copyFileWithRetry(src, dest)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          throw new Error(`写入 ${file.rel} 失败：${reason}`)
+        }
+        bytes += file.size
+        processed += file.size
+        done += 1
+        report(done === files.length)
+      }
+    }
+
+    const concurrency = Math.min(4, files.length)
+    await Promise.all(Array.from({ length: concurrency }, () => worker()))
+    return { files: done, bytes }
+  } finally {
+    process.noAsar = prevNoAsar
+  }
 }
 
 /** .reg 文件里的字符串值转义：反斜杠与双引号都要加转义 */
