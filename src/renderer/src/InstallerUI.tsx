@@ -60,6 +60,9 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
   const [warnings, setWarnings] = useState<string[]>([])
   const [launchAfter, setLaunchAfter] = useState(true)
   const [keptData, setKeptData] = useState(false)
+  /** 26B1V04：安装界面里直接拉起已安装版本的卸载程序 */
+  const [removingExisting, setRemovingExisting] = useState(false)
+  const [removingExistingMsg, setRemovingExistingMsg] = useState('')
 
   useEffect(() => {
     document.documentElement.dataset.installer = mode
@@ -120,6 +123,25 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
     } else {
       setError(result.error || '安装失败')
       setPhase('form')
+    }
+  }
+
+  const uninstallExisting = async (): Promise<void> => {
+    if (removingExisting || phase === 'busy') return
+    setRemovingExisting(true)
+    setRemovingExistingMsg('')
+    setError('')
+    try {
+      const result = await window.pdfApp.installer.uninstallExisting()
+      if (result.ok) {
+        setRemovingExistingMsg('已启动卸载程序，请在弹出的窗口中完成卸载；卸载完成后再运行安装包即可。')
+      } else {
+        setError(result.error || '无法启动卸载程序')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRemovingExisting(false)
     }
   }
 
@@ -242,7 +264,23 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
           <section className="qx-card" data-installer-phase="form">
             {info?.existing ? (
               <div className="qx-notice" data-installer-upgrade="1">
-                检测到已安装的旧版本，将覆盖升级，原有设置、主题、批注与最近文件会保留。
+                <div>检测到已安装的旧版本，将覆盖升级，原有设置、主题、批注与最近文件会保留。</div>
+                <div className="qx-notice__row">
+                  <button
+                    type="button"
+                    className="qx-btn qx-btn--small"
+                    data-tb-id="installer-uninstall-existing"
+                    disabled={removingExisting}
+                    onClick={() => void uninstallExisting()}
+                  >
+                    {removingExisting ? '正在启动…' : '卸载已安装的版本'}
+                  </button>
+                  {removingExistingMsg ? (
+                    <span className="qx-hint-inline" data-installer-uninstall-existing-msg="1">
+                      {removingExistingMsg}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 
@@ -419,6 +457,14 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
                 ))}
               </div>
             ) : null}
+            {/*
+              26B1V04：把卸载入口直接写在完成页，用户不用去猜在哪里卸载。
+              三处入口（设置 → 应用 / 开始菜单 / 安装目录）都指向同一条卸载程序。
+            */}
+            <p className="qx-sub" data-installer-uninstall-hint="1">
+              卸载方式：在 Windows「设置 → 应用」里选择「秋夕-PDF阅读器」点卸载，或打开开始菜单
+              「秋夕-PDF阅读器 → 卸载 秋夕-PDF阅读器」，或双击安装目录里的「卸载程序」。
+            </p>
             <label className="qx-check qx-check--inline">
               <input
                 type="checkbox"

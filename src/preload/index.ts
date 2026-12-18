@@ -742,6 +742,8 @@ const api = {
     install: (payload: InstallerInstallPayload) => invoke<InstallerResult>('installer:install', payload),
     uninstall: (payload: InstallerUninstallPayload) => invoke<InstallerResult>('installer:uninstall', payload),
     launch: (exePath: string) => invoke<boolean>('installer:launch', exePath),
+    /** 26B1V04：在安装界面里直接拉起已安装版本的卸载程序 */
+    uninstallExisting: () => invoke<{ ok: boolean; error?: string }>('installer:uninstall-existing'),
     finish: () => invoke<void>('installer:finish'),
     minimize: () => invoke<void>('installer:minimize'),
     close: () => invoke<void>('installer:close'),

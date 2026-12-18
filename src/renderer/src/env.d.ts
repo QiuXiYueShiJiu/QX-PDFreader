@@ -339,6 +339,8 @@ export interface PdfAppApi {
     install: (payload: InstallerInstallPayload) => Promise<InstallerResult>
     uninstall: (payload: InstallerUninstallPayload) => Promise<InstallerResult>
     launch: (exePath: string) => Promise<boolean>
+    /** 启动已安装版本的卸载程序（26B1V04） */
+    uninstallExisting: () => Promise<{ ok: boolean; error?: string }>
     finish: () => Promise<void>
     minimize: () => Promise<void>
     close: () => Promise<void>

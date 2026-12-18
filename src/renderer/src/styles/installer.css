@@ -333,6 +333,21 @@ html[data-installer] #root {
   color: #7a5a1e;
 }
 
+/* 26B1V04：升级提示里的「卸载已安装的版本」按钮行 */
+.qx-notice__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.qx-hint-inline {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #2c4d70;
+}
+
 .qx-alert {
   margin-top: 12px;
   padding: 8px 11px;
@@ -402,6 +417,14 @@ html[data-installer] #root {
 .qx-btn--danger:hover {
   background: #b63a32;
   border-color: #b63a32;
+}
+
+/* 小号按钮：升级提示里的「卸载已安装的版本」等次要操作 */
+.qx-btn--small {
+  min-width: 0;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 .qx-btn:disabled {

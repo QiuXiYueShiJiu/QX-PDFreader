@@ -18,24 +18,34 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { request as httpsRequest } from 'node:https'
+import {
+  APP_NAME,
+  DEFAULT_INSTALL_DIR,
+  EXE_NAME,
+  FEEDBACK_URL,
+  LEGACY_EXE_NAME,
+  PUBLISHER,
+  UNINSTALL_KEY,
+  UNINSTALL_KEY_HKCU,
+  buildRegFile,
+  buildRegistryPsScript,
+  buildShortcutPsScript,
+  buildUninstallValues,
+  encodePowerShell,
+  installDirUninstallLinkName,
+  startMenuLinkName,
+  startMenuUninstallLinkName,
+  type UninstallRegistryValue
+} from './installer-entries'
 
 const execFileAsync = promisify(execFile)
 
-const APP_NAME = '秋夕-PDF阅读器'
-const PUBLISHER = '秋夕月拾旧'
-/** 主程序可执行文件名（26B1V02 起改成 ASCII 名 QXPDFreader.exe，避免中文名/安全软件误判） */
-const EXE_NAME = 'QXPDFreader.exe'
-/** 旧版本的可执行文件名：升级时要把旧快捷方式目标/旧进程/旧文件一并换掉 */
-const LEGACY_EXE_NAME = '秋夕-PDF阅读器.exe'
-const DEFAULT_INSTALL_DIR = 'C:\\Program Files\\QXClass\\PDFreader'
-const UNINSTALL_KEY = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QX-PDFreader'
-const FEEDBACK_URL = 'https://xn--6rso4u4lc86ad09c.top/contact/uninstall-feedback.php'
 
 export interface InstallerModeOptions {
   uninstall: boolean
@@ -55,6 +65,94 @@ let installerWindow: BrowserWindow | null = null
 let busy = false
 /** 启动时缓存的展示版本号：安装过程中源文件会被移走，之后不能再读 app.asar */
 let cachedVersion = ''
+
+/** 统一提取错误文本（错误对象 / 字符串） */
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 安装器操作日志路径（%TEMP%\QX-PDFreader-installer.log）。
+ *
+ * 26B1V04：上一版在用户机器上「依旧没有卸载程序」，但本机无法复现 Windows 环境；
+ * 把每一步快捷方式 / 注册表写入的结果（含失败原因与回读结果）都落盘，
+ * 下次再出问题能直接看日志定位，而不是只能凭猜测。
+ */
+function installerLogPath(): string {
+  try {
+    return join(app.getPath('temp'), 'QX-PDFreader-installer.log')
+  } catch {
+    return ''
+  }
+}
+
+/** 写一行安装日志（同时输出到主进程控制台；失败不影响安装流程） */
+function ilog(message: string): void {
+  try {
+    console.log(`[installer] ${message}`)
+  } catch {
+    /* 忽略 */
+  }
+  try {
+    const file = installerLogPath()
+    if (file) appendFileSync(file, `[${new Date().toISOString()}] ${message}\r\n`, 'utf8')
+  } catch {
+    /* 日志失败不影响安装 */
+  }
+}
+
+/** 系统目录下的工具完整路径（避免 PATH 被精简/重定向时找不到 reg.exe 等） */
+function systemExe(name: string): string {
+  const root = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  return join(root, 'System32', name)
+}
+
+interface RunResult {
+  ok: boolean
+  stdout: string
+  stderr: string
+}
+
+/** 异步执行外部工具并收集输出；任何失败都转成 { ok: false } 而不抛错 */
+async function runCommand(exe: string, args: string[], timeout = 8000): Promise<RunResult> {
+  try {
+    const result = (await execFileAsync(exe, args, {
+      windowsHide: true,
+      timeout,
+      encoding: 'utf8'
+    })) as unknown as { stdout?: string | Buffer; stderr?: string | Buffer }
+    return {
+      ok: true,
+      stdout: String(result.stdout ?? ''),
+      stderr: String(result.stderr ?? '')
+    }
+  } catch (error) {
+    const e = error as { stdout?: string | Buffer; stderr?: string | Buffer; message?: string }
+    return {
+      ok: false,
+      stdout: String(e?.stdout ?? ''),
+      stderr: String(e?.stderr ?? e?.message ?? errText(error))
+    }
+  }
+}
+
+/** 执行一段 PowerShell 脚本（UTF-16LE Base64 传入，中文/引号不会被代码页或转义搞坏） */
+async function runPowerShell(script: string, timeout = 25000): Promise<boolean> {
+  const res = await runCommand(
+    systemExe('WindowsPowerShell\\v1.0\\powershell.exe'),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      encodePowerShell(script)
+    ],
+    timeout
+  )
+  if (!res.ok) ilog(`PowerShell 执行失败：${res.stderr.trim().slice(0, 300)}`)
+  return res.ok
+}
 
 /** 读取展示型版本号（26B1V02）：package.json.buildVersion 优先，兼容 build-info.json */
 function displayVersion(): string {
@@ -109,30 +207,63 @@ async function listFiles(root: string, prefix = ''): Promise<SourceFile[]> {
 }
 
 /** 异步执行 reg.exe；失败静默返回 false（注册表写入/删除都容忍单项失败） */
-async function reg(args: string[]): Promise<boolean> {
-  try {
-    await execFileAsync('reg.exe', args, { windowsHide: true, timeout: 8000 })
-    return true
-  } catch {
-    return false
-  }
+async function reg(args: string[], timeout = 8000): Promise<boolean> {
+  return (await runCommand(systemExe('reg.exe'), args, timeout)).ok
 }
 
-/** 创建快捷方式（shell.writeShortcutLink 原生，不调用 PowerShell）；args 用于带 --uninstall 的卸载入口 */
-function createShortcut(linkPath: string, target: string, cwd: string, args?: string, description?: string): boolean {
+/**
+ * 创建快捷方式（26B1V04 加固）。
+ *
+ * 三道保障：
+ *   ① Electron `shell.writeShortcutLink`（已有同名文件时用 replace，否则 create）；
+ *   ② 再试一次另一种操作（create / replace），避免「文件已存在」或首次建链失败；
+ *   ③ 都失败时改用 PowerShell WScript.Shell（UTF-16LE -EncodedCommand，中文路径/参数安全）。
+ * 每次结果写日志，最终以「.lnk 文件确实存在」为成功判据。
+ */
+async function createShortcut(
+  linkPath: string,
+  target: string,
+  cwd: string,
+  args?: string,
+  description?: string
+): Promise<boolean> {
   try {
     mkdirSync(dirname(linkPath), { recursive: true })
-    return shell.writeShortcutLink(linkPath, 'create', {
-      target,
-      cwd,
-      ...(args ? { args } : {}),
-      description: description ?? `${APP_NAME} ${displayVersion()}`,
-      icon: target,
-      iconIndex: 0
-    })
-  } catch {
-    return false
+  } catch (error) {
+    ilog(`创建快捷方式目录失败 ${dirname(linkPath)}：${errText(error)}`)
   }
+  const options = {
+    target,
+    cwd,
+    ...(args ? { args } : {}),
+    description: description ?? `${APP_NAME} ${displayVersion()}`,
+    icon: target,
+    iconIndex: 0
+  }
+  const operations = existsSync(linkPath)
+    ? (['replace', 'create'] as const)
+    : (['create', 'replace'] as const)
+  for (const operation of operations) {
+    try {
+      const written = shell.writeShortcutLink(linkPath, operation, options)
+      if (written && existsSync(linkPath)) {
+        ilog(`快捷方式已创建（${operation}）：${linkPath}`)
+        return true
+      }
+      ilog(`writeShortcutLink(${operation}) 返回 ${String(written)}：${linkPath}`)
+    } catch (error) {
+      ilog(`writeShortcutLink(${operation}) 抛错 ${linkPath}：${errText(error)}`)
+    }
+  }
+  const psOk = await runPowerShell(
+    buildShortcutPsScript({ linkPath, target, cwd, args, description, icon: target })
+  )
+  if (psOk && existsSync(linkPath)) {
+    ilog(`快捷方式已创建（PowerShell）：${linkPath}`)
+    return true
+  }
+  ilog(`快捷方式创建失败（所有方式均未生成文件）：${linkPath}`)
+  return false
 }
 
 function desktopShortcutPath(): string {
@@ -153,7 +284,7 @@ function startMenuDir(): string {
 
 /** 开始菜单里的主程序快捷方式（新布局：产品文件夹内） */
 function startMenuShortcutPath(): string {
-  return join(startMenuDir(), `${APP_NAME}.lnk`)
+  return join(startMenuDir(), startMenuLinkName())
 }
 
 /** 旧版本直接放在 Programs 根下的快捷方式：升级时顺手清掉 */
@@ -168,9 +299,14 @@ function legacyStartMenuShortcutPath(): string {
   )
 }
 
-/** 开始菜单里的「卸载」快捷方式 */
+/** 开始菜单里的「卸载」快捷方式（带 --uninstall） */
 function startMenuUninstallShortcutPath(): string {
-  return join(startMenuDir(), `卸载 ${APP_NAME}.lnk`)
+  return join(startMenuDir(), startMenuUninstallLinkName())
+}
+
+/** 安装目录里的「卸载程序」快捷方式（带 --uninstall）：方便直接进目录找卸载入口 */
+function installDirUninstallShortcutPath(installDir: string): string {
+  return join(installDir, installDirUninstallLinkName())
 }
 
 /**
@@ -348,60 +484,129 @@ async function installFiles(
 }
 
 /**
- * 写入 Windows「应用和功能」的卸载登记（26B1V03 重写）。
+ * 判断卸载登记键下所有值是否都能回读（按值名逐个 `reg query`）。
+ * 只认退出码：reg.exe 的标准输出受控制台代码页影响，中文可能乱码，不适合逐字比对。
+ */
+async function verifyUninstallValues(keyPath: string, values: UninstallRegistryValue[]): Promise<boolean> {
+  for (const item of values) {
+    if (!(await reg(['query', keyPath, '/v', item.name]))) {
+      ilog(`回读失败：${keyPath} → ${item.name}`)
+      return false
+    }
+  }
+  return true
+}
+
+/** 方法一：写 UTF-16LE .reg 临时文件再 `reg import`（一次写完，中文不乱码） */
+async function importUninstallRegFile(keyPath: string, values: UninstallRegistryValue[]): Promise<boolean> {
+  let file = ''
+  try {
+    file = join(app.getPath('temp'), `qx-uninstall-${process.pid}-${Date.now()}.reg`)
+    /* buildRegFile 已带 \ufeff BOM；以 utf16le 写出即标准「Windows Registry Editor Version 5.00」格式 */
+    await writeFile(file, buildRegFile(keyPath, values), 'utf16le')
+    const res = await runCommand(systemExe('reg.exe'), ['import', file], 15000)
+    if (!res.ok) ilog(`reg import 失败（${keyPath}）：${res.stderr.trim().slice(0, 200)}`)
+    return res.ok
+  } catch (error) {
+    ilog(`写 .reg 文件失败：${errText(error)}`)
+    return false
+  } finally {
+    if (file) await rm(file, { force: true }).catch(() => undefined)
+  }
+}
+
+/** 方法二：逐条 `reg add`（不在前面单独建空键：第一条 add 会自动创建键，少一次失败点） */
+async function addUninstallValuesViaReg(
+  keyPath: string,
+  values: UninstallRegistryValue[]
+): Promise<boolean> {
+  let allOk = true
+  for (const item of values) {
+    const res = await runCommand(systemExe('reg.exe'), [
+      'add',
+      keyPath,
+      '/v',
+      item.name,
+      '/t',
+      item.type,
+      '/d',
+      item.value,
+      '/f'
+    ])
+    if (!res.ok) {
+      allOk = false
+      ilog(`reg add ${item.name} 失败（${keyPath}）：${res.stderr.trim().slice(0, 160)}`)
+    }
+  }
+  return allOk
+}
+
+/**
+ * 写入 Windows「设置 → 应用 / 应用和功能」的卸载登记（26B1V04 重写）。
  *
- * 旧实现先写 .reg 再 reg import，失败后逐条 reg add 兜底且不核对结果：
- * 编码/权限稍有差异就可能整段没写进去，用户看到的就是「装了但没有卸载程序」。
- * 现在直接逐条 reg add 并核对每一条结果；HKLM 写不进时自动改写到 HKCU
- * （普通用户也能在「已安装的应用」里看到并卸载），并把失败项作为警告返回。
+ * 26B1V03 只用 `reg add` 并在 HKLM 失败时写 HKCU，但用户反馈仍然看不到卸载程序。
+ * 现在对每个根键（先 HKLM，失败再 HKCU）依次尝试三种写法，并在每种写法后
+ * **逐值回读验证**，任一方式让全部值都可读即算成功：
+ *   ① 临时 .reg 文件 + `reg import`（UTF-16LE + BOM）；
+ *   ② 逐条 `reg add`；
+ *   ③ PowerShell `Set-ItemProperty`（UTF-16LE -EncodedCommand）。
+ * 三种都不行才记录详细原因（写进日志并显示在安装完成页的警告里）。
  */
 async function writeUninstallRegistry(
   targetDir: string,
   installedExe: string,
-  bytes: number
+  bytes: number,
+  version: string
 ): Promise<string[]> {
   const warnings: string[] = []
-  const exeQuoted = `"${installedExe}"`
-  const values: Array<[string, string, string]> = [
-    ['DisplayName', 'REG_SZ', APP_NAME],
-    ['DisplayVersion', 'REG_SZ', displayVersion()],
-    ['Publisher', 'REG_SZ', PUBLISHER],
-    ['InstallLocation', 'REG_SZ', targetDir],
-    ['DisplayIcon', 'REG_SZ', `${installedExe},0`],
-    ['UninstallString', 'REG_SZ', `${exeQuoted} --uninstall`],
-    ['URLInfoAbout', 'REG_SZ', 'https://xn--6rso4u4lc86ad09c.top/pdf/'],
-    ['NoModify', 'REG_DWORD', '1'],
-    ['NoRepair', 'REG_DWORD', '1'],
-    ['EstimatedSize', 'REG_DWORD', String(Math.max(1, Math.round(bytes / 1024)))]
-  ]
+  const values = buildUninstallValues({ targetDir, installedExe, bytes, version })
+  const details: string[] = []
 
-  /** 逐条写入指定根键并回读核对；返回失败项 */
-  const writeUnder = async (key: string): Promise<string[]> => {
-    const failed: string[] = []
-    // 先把整键清一次，避免旧版本残留同名值（例如旧 UninstallString）
+  for (const key of [UNINSTALL_KEY, UNINSTALL_KEY_HKCU]) {
+    const label = key === UNINSTALL_KEY ? 'HKLM' : 'HKCU'
+    /* 先清掉旧键，避免旧版本残留路径 / 值（清不掉也不影响后续写入） */
     await reg(['delete', key, '/f'])
-    if (!(await reg(['add', key, '/f']))) return values.map(([name]) => name)
-    for (const [name, type, value] of values) {
-      const ok = await reg(['add', key, '/v', name, '/t', type, '/d', value, '/f'])
-      if (!ok) failed.push(name)
+    const tried: string[] = []
+
+    if (await importUninstallRegFile(key, values)) {
+      if (await verifyUninstallValues(key, values)) {
+        ilog(`卸载登记已写入 ${label}（reg import）`)
+        return warnings
+      }
+      tried.push('reg import 写入后回读不完整')
+    } else {
+      tried.push('reg import 失败')
     }
-    for (const [name] of values) {
-      if (!(await reg(['query', key, '/v', name]))) failed.push(name)
+
+    if (await addUninstallValuesViaReg(key, values)) {
+      if (await verifyUninstallValues(key, values)) {
+        ilog(`卸载登记已写入 ${label}（reg add）`)
+        return warnings
+      }
+      tried.push('reg add 写入后回读不完整')
+    } else {
+      tried.push('reg add 失败')
     }
-    return [...new Set(failed)]
+
+    if (await runPowerShell(buildRegistryPsScript(key, values))) {
+      if (await verifyUninstallValues(key, values)) {
+        ilog(`卸载登记已写入 ${label}（PowerShell）`)
+        return warnings
+      }
+      tried.push('PowerShell 写入后回读不完整')
+    } else {
+      tried.push('PowerShell 失败')
+    }
+
+    /* 该根键彻底失败：尽量清掉可能写了一半的项，避免设置里出现残缺条目 */
+    await reg(['delete', key, '/f'])
+    details.push(`${label}：${tried.join('，')}`)
+    ilog(`卸载登记写入 ${label} 全部方式失败：${tried.join('，')}`)
   }
 
-  const hklmFailed = await writeUnder(UNINSTALL_KEY)
-  if (hklmFailed.length === 0) return warnings
-
-  // HKLM 写不进去（受限账户/策略拦截）时改写到当前用户键；Windows 设置同样会显示
-  const hkcuKey = UNINSTALL_KEY.replace(/^HKLM\\/i, 'HKCU\\')
-  const hkcuFailed = await writeUnder(hkcuKey)
-  if (hkcuFailed.length === 0) {
-    console.warn(`[installer] HKLM 卸载项写入不完整，已改写到 HKCU：${hklmFailed.join(',')}`)
-    return warnings
-  }
-  warnings.push(`卸载登记写入失败：${hkcuFailed.join('、')}`)
+  warnings.push(
+    `卸载登记写入失败（${details.join(' / ')}），安装日志：${installerLogPath() || '%TEMP%\\QX-PDFreader-installer.log'}`
+  )
   return warnings
 }
 
@@ -638,35 +843,52 @@ function registerInstallerIpc(sourceDir: string): void {
         throw new Error('安装后未找到主程序 QXPDFreader.exe，请确认没有被安全软件隔离后重试')
       }
 
+      ilog(`开始写入快捷方式与卸载登记：版本 ${displayVersion()}，目录 ${targetDir}，字节 ${bytes}`)
       sendProgress({ stage: 'shortcuts', percent: 97, text: '正在创建快捷方式…' })
       if (data.desktopShortcut !== false) {
-        if (!createShortcut(desktopShortcutPath(), installedExe, targetDir)) {
+        if (!(await createShortcut(desktopShortcutPath(), installedExe, targetDir))) {
           warnings.push('桌面快捷方式创建失败')
         }
       }
       if (data.startMenuShortcut !== false) {
-        if (!createShortcut(startMenuShortcutPath(), installedExe, targetDir)) {
+        if (!(await createShortcut(startMenuShortcutPath(), installedExe, targetDir))) {
           warnings.push('开始菜单快捷方式创建失败')
         }
         // 顺带清掉旧版直接放在 Programs 根目录的快捷方式，避免开始菜单出现两个同名图标
         await removeIfExists(legacyStartMenuShortcutPath())
       }
       /*
-       * 卸载入口：开始菜单产品文件夹里固定放一个「卸载」快捷方式（带 --uninstall）。
-       * 「设置 → 应用」里的卸载项仍由下面的注册表项提供，两者走同一条卸载程序。
+       * 卸载入口（26B1V04：开始菜单 + 安装目录两处都放）：
+       *   · 开始菜单产品文件夹：`卸载 秋夕-PDF阅读器.lnk`
+       *   · 安装目录：`卸载程序.lnk`
+       * 「设置 → 应用」里的卸载项由下面的注册表项提供，三处都指向同一条卸载程序
+       * （QXPDFreader.exe --uninstall）。
        */
-      if (!createShortcut(
+      const uninstallDescription = `卸载 ${APP_NAME}`
+      if (!(await createShortcut(
         startMenuUninstallShortcutPath(),
         installedExe,
         targetDir,
         '--uninstall',
-        `卸载 ${APP_NAME}`
-      )) {
+        uninstallDescription
+      ))) {
         warnings.push('开始菜单卸载快捷方式创建失败')
+      }
+      if (!(await createShortcut(
+        installDirUninstallShortcutPath(targetDir),
+        installedExe,
+        targetDir,
+        '--uninstall',
+        uninstallDescription
+      ))) {
+        warnings.push('安装目录卸载快捷方式创建失败')
       }
 
       sendProgress({ stage: 'registry', percent: 99, text: '正在写入卸载信息…' })
-      warnings.push(...(await writeUninstallRegistry(targetDir, installedExe, bytes)))
+      warnings.push(
+        ...(await writeUninstallRegistry(targetDir, installedExe, bytes, displayVersion()))
+      )
+      ilog(`安装收尾：${warnings.length ? `警告 ${warnings.join(' | ')}` : '无警告'}`)
 
       sendProgress({ stage: 'done', percent: 100, text: '安装完成' })
       return { ok: true, path: installedExe, warnings }
@@ -700,6 +922,36 @@ function registerInstallerIpc(sourceDir: string): void {
       return true
     } catch {
       return false
+    }
+  })
+
+  /*
+   * 26B1V04：允许在安装界面里直接启动已安装版本的卸载程序。
+   * 用户重新运行安装包时会看到「卸载已安装的版本」按钮，不必先去设置里找。
+   */
+  ipcMain.handle('installer:uninstall-existing', async () => {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: '当前系统不支持 Windows 卸载程序' }
+    }
+    const candidates = [
+      join(DEFAULT_INSTALL_DIR, EXE_NAME),
+      join(DEFAULT_INSTALL_DIR, LEGACY_EXE_NAME)
+    ]
+    const target = candidates.find((candidate) => existsSync(candidate))
+    if (!target) {
+      return { ok: false, error: '未找到已安装的主程序，可能已经被卸载' }
+    }
+    try {
+      ilog(`从安装界面启动卸载程序：${target}`)
+      const child = spawn(target, ['--uninstall'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      })
+      child.unref()
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: errText(error) }
     }
   })
 }
@@ -742,6 +994,7 @@ function registerUninstallIpc(): void {
     const warnings: string[] = []
 
     busy = true
+    ilog(`开始卸载：目录 ${installDir}，版本 ${displayVersion()}，保留配置=${keepUserData}，反馈字数=${feedback.length}`)
     try {
       const installedExe = join(installDir, EXE_NAME)
 
@@ -769,6 +1022,7 @@ function registerUninstallIpc(): void {
       await removeIfExists(desktopShortcutPath())
       await removeIfExists(startMenuShortcutPath())
       await removeIfExists(startMenuUninstallShortcutPath())
+      await removeIfExists(installDirUninstallShortcutPath(installDir))
       await removeIfExists(legacyStartMenuShortcutPath())
       // 产品文件夹空了就一起删掉
       try {
