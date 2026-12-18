@@ -9,7 +9,7 @@
  *     win-unpacked 解到临时目录后，以 `--installer-mode --source=<临时目录>`
  *     启动本程序；窗口加载渲染层的安装页面（HTML/CSS/JS）。
  *   · 卸载：卸载注册表项的 UninstallString 指向
- *     `秋夕-PDF阅读器.exe --uninstall`；非管理员时用 PowerShell RunAs
+ *     `QXPDFreader.exe --uninstall`；非管理员时用 PowerShell RunAs
  *     以 `--uninstall-elevated` 重新拉起自己。
  *
  * ── 为什么安装器就是主程序本身 ──────────────────────────────
@@ -30,7 +30,10 @@ const execFileAsync = promisify(execFile)
 
 const APP_NAME = '秋夕-PDF阅读器'
 const PUBLISHER = '秋夕月拾旧'
-const EXE_NAME = '秋夕-PDF阅读器.exe'
+/** 主程序可执行文件名（26B1V02 起改成 ASCII 名 QXPDFreader.exe，避免中文名/安全软件误判） */
+const EXE_NAME = 'QXPDFreader.exe'
+/** 旧版本的可执行文件名：升级时要把旧快捷方式目标/旧进程/旧文件一并换掉 */
+const LEGACY_EXE_NAME = '秋夕-PDF阅读器.exe'
 const DEFAULT_INSTALL_DIR = 'C:\\Program Files\\QXClass\\PDFreader'
 const UNINSTALL_KEY = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QX-PDFreader'
 const FEEDBACK_URL = 'https://xn--6rso4u4lc86ad09c.top/contact/uninstall-feedback.php'
@@ -150,35 +153,77 @@ function startMenuShortcutPath(): string {
 /**
  * 覆盖安装前先结束占用旧程序文件的进程。
  *
- * 注意：安装器自己也是「秋夕-PDF阅读器.exe」（跑在临时目录），而且它的
+ * 注意：安装器自己也是主程序 exe（跑在临时目录），而且它的
  * renderer / GPU / utility 子进程同样是这个映像名。只用
  * `taskkill /IM ... /FI "PID ne 自身"` 会把安装器自己的子进程一起杀掉，
  * 界面直接变白/崩溃。这里用 app.getAppMetrics() 取到本进程树的全部 PID
- * 逐个排除，只结束旧安装目录里跑着的阅读器进程。
+ * 逐个排除，只结束安装目录里跑着的阅读器进程。
+ *
+ * 26B1V02：进程名改成 QXPDFreader.exe 后，仍要同时结束旧名
+ * 「秋夕-PDF阅读器.exe」，否则覆盖升级时旧进程占着同目录文件。
  */
 async function stopRunningApp(installedExe: string): Promise<void> {
   if (process.platform !== 'win32') return
-  if (!existsSync(installedExe)) return
   try {
     await execFileAsync('taskkill.exe', ['/IM', 'QiuXiGuard.exe', '/F'], {
       windowsHide: true,
       timeout: 4000
     }).catch(() => undefined)
-    const ownPids = new Set<number>([process.pid])
-    try {
-      for (const metric of app.getAppMetrics()) ownPids.add(metric.pid)
-    } catch {
-      /* 拿不到指标时至少排除主进程 */
-    }
-    const args = ['/IM', EXE_NAME, '/F']
-    for (const pid of ownPids) args.push('/FI', `PID ne ${pid}`)
-    await execFileAsync('taskkill.exe', args, {
+    /* 旧中文名不是安装器自己，直接按映像名结束即可 */
+    await execFileAsync('taskkill.exe', ['/IM', LEGACY_EXE_NAME, '/F'], {
       windowsHide: true,
       timeout: 4000
     }).catch(() => undefined)
+    if (existsSync(installedExe)) {
+      const ownPids = new Set<number>([process.pid])
+      try {
+        for (const metric of app.getAppMetrics()) ownPids.add(metric.pid)
+      } catch {
+        /* 拿不到指标时至少排除主进程 */
+      }
+      const args = ['/IM', EXE_NAME, '/F']
+      for (const pid of ownPids) args.push('/FI', `PID ne ${pid}`)
+      await execFileAsync('taskkill.exe', args, {
+        windowsHide: true,
+        timeout: 4000
+      }).catch(() => undefined)
+    }
     await new Promise((r) => setTimeout(r, 700))
   } catch {
     /* 没有运行中的旧进程很正常 */
+  }
+}
+
+/**
+ * 修正安装目录的 NTFS 权限（26B1V02）。
+ *
+ * ── 为什么必须做 ──────────────────────────────────────────────
+ *   新版安装器把文件从 `%TEMP%\nsXXXX.tmp\app` 复制到安装目录。
+ *   在 Windows 8 及以上，CopyFile 会把源文件的安全描述符一并带过来：
+ *   源文件继承自「解压安装包的那个账户」的临时目录 ACL（通常只含
+ *   Administrators / SYSTEM / 那个账户）。一旦 UAC 抬升用的是另一个
+ *   管理员账户（或普通用户以管理员凭据安装），复制出来的
+ *   QXPDFreader.exe / DLL 对当前交互用户就是「拒绝访问」，
+ *   双击启动会直接弹「应用程序无法正常启动(0xc0000022)」。
+ *   安装完统一 /reset 让权限重新从 Program Files 继承（Users 读取和执行），
+ *   再显式给 Users 读写执行权限，保证任何登录账户都能启动。
+ */
+async function normalizeInstallPermissions(targetDir: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  try {
+    /* /reset：移除复制过来的显式 ACE，改为继承目标父目录（Program Files → Users RX） */
+    await execFileAsync('icacls.exe', [targetDir, '/reset', '/T', '/C', '/Q'], {
+      windowsHide: true,
+      timeout: 60000
+    }).catch(() => undefined)
+    /* 显式授予 Users（SID 跨系统语言一致）读取和执行，避免任何继承异常 */
+    await execFileAsync(
+      'icacls.exe',
+      [targetDir, '/grant', '*S-1-5-32-545:(OI)(CI)RX', '/T', '/C', '/Q'],
+      { windowsHide: true, timeout: 60000 }
+    ).catch(() => undefined)
+  } catch {
+    /* 权限调整失败不阻断安装，复制本身已成功 */
   }
 }
 
@@ -476,6 +521,7 @@ function createInstallerWindow(mode: 'installer' | 'uninstall'): BrowserWindow {
 function registerInstallerIpc(sourceDir: string): void {
   ipcMain.handle('installer:info', () => {
     const installedExe = join(DEFAULT_INSTALL_DIR, EXE_NAME)
+    const legacyExe = join(DEFAULT_INSTALL_DIR, LEGACY_EXE_NAME)
     return {
       mode: 'installer',
       appName: APP_NAME,
@@ -483,7 +529,7 @@ function registerInstallerIpc(sourceDir: string): void {
       publisher: PUBLISHER,
       defaultDir: DEFAULT_INSTALL_DIR,
       installDir: DEFAULT_INSTALL_DIR,
-      existing: process.platform === 'win32' && existsSync(installedExe),
+      existing: process.platform === 'win32' && (existsSync(installedExe) || existsSync(legacyExe)),
       platform: process.platform
     }
   })
@@ -549,6 +595,19 @@ function registerInstallerIpc(sourceDir: string): void {
         })
       })
 
+      /*
+       * 修正复制带过来的源 ACL（否则可能出现 0xc0000022 无法启动），
+       * 并移除旧版中文名 exe（若覆盖升级自旧版本）。
+       */
+      sendProgress({ stage: 'permissions', percent: 96, text: '正在校正文件权限…' })
+      await normalizeInstallPermissions(targetDir)
+      if (LEGACY_EXE_NAME.toLowerCase() !== EXE_NAME.toLowerCase()) {
+        await rm(join(targetDir, LEGACY_EXE_NAME), { force: true }).catch(() => undefined)
+      }
+      if (!existsSync(installedExe)) {
+        throw new Error('安装后未找到主程序 QXPDFreader.exe，请确认没有被安全软件隔离后重试')
+      }
+
       sendProgress({ stage: 'shortcuts', percent: 97, text: '正在创建快捷方式…' })
       if (data.desktopShortcut !== false) {
         if (!createShortcut(desktopShortcutPath(), installedExe, targetDir)) {
@@ -583,8 +642,15 @@ function registerInstallerIpc(sourceDir: string): void {
       /*
        * 用 explorer 代为启动：安装器以管理员身份运行，直接 spawn 会让
        * 阅读器也继承管理员令牌；经 explorer 打开则回到普通用户权限。
+       * 复制刚完成时安全软件可能还在扫描大体积 exe，稍等片刻再拉起，
+       * 避免偶发 0xc0000022 / 文件占用导致首次启动失败。
        */
-      const child = spawn('explorer.exe', [abs], { detached: true, stdio: 'ignore' })
+      await new Promise((r) => setTimeout(r, 500))
+      const child = spawn('explorer.exe', [abs], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      })
       child.unref()
       return true
     } catch {

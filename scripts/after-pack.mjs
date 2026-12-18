@@ -183,7 +183,9 @@ export function applyVersionInfo(exePath, version, productName, options = {}) {
 
 export default async function afterPack(context) {
   const { appOutDir, packager } = context
+  /* productFilename 是可执行文件名（QXPDFreader），productName 仍是界面显示名（秋夕-PDF阅读器） */
   const productName = packager.appInfo.productFilename
+  const displayName = String(packager.appInfo.productName || productName)
   const exePath = join(appOutDir, `${productName}.exe`)
 
   if (!existsSync(exePath)) {
@@ -250,7 +252,11 @@ export default async function afterPack(context) {
     const buildVer = String(pkg.buildVersion || pkg.build?.buildVersion || '')
     const validBuild = /^\d+(\.\d+){0,3}$/.test(buildVer) || /^\d{2}[A-Za-z]\d+V\d+$/.test(buildVer)
     const version = validBuild ? buildVer : String(pkg.build?.buildVersion || pkg.version)
-    const r = applyVersionInfo(exePath, version, productName)
+    const r = applyVersionInfo(exePath, version, displayName, {
+      displayVersion: version,
+      fileDescription: displayName,
+      originalFilename: `${productName}.exe`
+    })
     console.log(
       r.ok
         ? `  [after-pack] 已写入版本信息 ${r.version}：${productName}.exe`

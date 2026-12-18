@@ -75,17 +75,21 @@ export function appSubDir() {
   return process.env['PDF_READER_APP_SUBDIR'] ?? 'qiuxi-pdf-reader'
 }
 
-/** 程序目录（exe / resources 所在）：兼容「没有子目录」的旧安装 */
-export function installedAppDir() {
-  const exeName = `${productName()}.exe`
-  const layered = join(installDir(), appSubDir())
-  if (existsSync(join(layered, exeName))) return layered
-  // 旧布局（exe 直接躺在安装根下）——存在就用它，避免迁移期误判
-  if (existsSync(join(installDir(), exeName))) return installDir()
-  return layered
+/** Windows 可执行文件名（package.json build.executableName；26B1V02 起为 QXPDFreader.exe） */
+export function executableFileName() {
+  return process.env['PDF_READER_EXE_NAME'] ?? 'QXPDFreader.exe'
 }
 
-/** 产品显示名（exe 文件名去扩展名） */
+/** 程序目录（exe / resources 所在）：兼容 HTML 安装器（直接装在安装目录）与旧 NSIS 分层布局 */
+export function installedAppDir() {
+  const exeName = executableFileName()
+  if (existsSync(join(installDir(), exeName))) return installDir()
+  const layered = join(installDir(), appSubDir())
+  if (existsSync(join(layered, exeName))) return layered
+  return installDir()
+}
+
+/** 产品显示名（仅用于界面/提示；exe 文件名见 executableFileName） */
 export function productName() {
   return process.env['PDF_READER_PRODUCT'] ?? DEFAULT_PRODUCT
 }
@@ -96,7 +100,7 @@ export function productName() {
  */
 export function installedExe() {
   if (process.env['PDF_READER_EXE']) return process.env['PDF_READER_EXE']
-  return join(installedAppDir(), `${productName()}.exe`)
+  return join(installedAppDir(), executableFileName())
 }
 
 /**

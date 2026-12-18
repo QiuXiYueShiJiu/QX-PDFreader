@@ -10,7 +10,7 @@
  *   ② 用 makensis 编译一个**只负责解压与拉起**的极简 NSIS 外壳：
  *        - 无任何界面（SilentInstall silent），UAC 请求管理员权限；
  *        - 把 win-unpacked 解到临时目录，然后启动
- *          `秋夕-PDF阅读器.exe --installer-mode --source=<临时目录>`；
+ *          `QXPDFreader.exe --installer-mode --source=<临时目录>`；
  *        - 真正的安装向导界面是应用自带的 HTML 页面（InstallerUI）。
  *   ③ 绝不事后改写生成好的安装包 exe：NSIS 会校验自身完整性头部，
  *      任何 resedit 之类的后处理都会导致 Windows 上安装时报
@@ -32,6 +32,8 @@ const skipPack = process.argv.includes('--skip-pack')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const version = String(pkg.buildVersion || pkg.version)
 const productName = String(pkg.productName || '秋夕-PDF阅读器')
+/* Windows 可执行文件名（package.json build.executableName；26B1V02 起为 QXPDFreader） */
+const executableName = String(pkg.build?.executableName || productName)
 const publisher = typeof pkg.author === 'string' && pkg.author ? pkg.author : '秋夕月拾旧'
 
 /** 把 XXCXXVXX 展示版本转成 Windows 固定字段用的四段数字 */
@@ -111,7 +113,7 @@ if (!skipPack) {
 }
 
 const unpacked = join(root, 'release', 'win-unpacked')
-const appExe = join(unpacked, `${productName}.exe`)
+const appExe = join(unpacked, `${executableName}.exe`)
 if (!existsSync(appExe)) {
   throw new Error(`未找到应用可执行文件：${appExe}`)
 }
@@ -155,7 +157,7 @@ Section "Install"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\\app"
   File /r "${toPosix(unpacked)}\\*.*"
-  ExecWait '"$PLUGINSDIR\\app\\${productName}.exe" --installer-mode "--source=$PLUGINSDIR\\app"' $0
+  ExecWait '"$PLUGINSDIR\\app\\${executableName}.exe" --installer-mode "--source=$PLUGINSDIR\\app"' $0
 SectionEnd
 `
 

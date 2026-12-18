@@ -17,7 +17,7 @@
     "pack": "npm run build && electron-builder --win --x64 --dir",
     "dist": "npm run build && node scripts/build-html-installer.mjs",
     "pack:linux": "npm run build && electron-builder --linux dir",
-    "dist:linux": "npm run build && electron-builder --linux AppImage",
+    "dist:linux": "npm run build && electron-builder --linux --x64",
     "dist:win": "npm run build && node scripts/build-html-installer.mjs"
   },
   "dependencies": {
@@ -45,6 +45,7 @@
   "build": {
     "appId": "com.qiuxiyue.qxpdfreader",
     "copyright": "Copyright © 2026 秋夕月拾旧",
+    "executableName": "QXPDFreader",
     "directories": {
       "output": "release"
     },
@@ -75,9 +76,8 @@
         }
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false
-    },
-    "fileAssociations": [
+      "signAndEditExecutable": false,
+      "fileAssociations": [
       {
         "ext": "pdf",
         "name": "PDF 文档",
@@ -140,7 +140,8 @@
         "role": "Viewer",
         "icon": "build/file-icons/ico.ico"
       }
-    ],
+      ]
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": true,
@@ -217,8 +218,8 @@
       ],
       "category": "Office",
       "icon": "build/icon.png",
-      "executableName": "qxclass",
-      "artifactName": "QXClass-${buildVersion}-${arch}.${ext}",
+      "executableName": "qxpdfreader",
+      "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
     "buildVersion": "26B1V02"
