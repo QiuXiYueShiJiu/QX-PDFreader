@@ -22,6 +22,15 @@ export const APP_NAME = '秋夕-PDF阅读器'
 export const PUBLISHER = '秋夕月拾旧'
 /** 主程序可执行文件名（26B1V02 起改成 ASCII 名，避免中文名/安全软件误判） */
 export const EXE_NAME = 'QXPDFreader.exe'
+/**
+ * 独立卸载启动器文件名（26B1V05）。
+ *
+ * 由构建脚本用 NSIS 编译出来的极小 exe（manifest 带 requireAdministrator）：
+ * 只负责以管理员身份启动 `QXPDFreader.exe --uninstall --uninstall-elevated`。
+ * 「设置 → 应用」的 UninstallString、开始菜单与安装目录的卸载快捷方式全部指向它，
+ * 由 Windows 在启动时弹 UAC，不再依赖安装目录里的主程序自己用 PowerShell 提权。
+ */
+export const UNINSTALLER_NAME = 'Uninstall.exe'
 /** 旧版本的可执行文件名：覆盖升级时要清掉 */
 export const LEGACY_EXE_NAME = '秋夕-PDF阅读器.exe'
 /** 卸载注册表项在 Uninstall 根下的子键名（HKLM / HKCU 共用） */
@@ -49,8 +58,10 @@ export interface UninstallRegistryInput {
   targetDir: string
   /** 安装后的主程序完整路径（DisplayIcon / UninstallString 使用） */
   installedExe: string
-  /** 展示版本号（如 26B1V04） */
+  /** 展示版本号（如 26B1V05） */
   version: string
+  /** 独立卸载启动器完整路径（如 C:\...\Uninstall.exe）；为空时退回主程序 `--uninstall` */
+  uninstallerPath?: string
   /** 本次安装写入的总字节数（换算成 KB 写进 EstimatedSize） */
   bytes: number
   /** 产品名 / 发行商默认取常量，单测或定制时可覆盖 */
@@ -70,6 +81,11 @@ export function buildUninstallValues(input: UninstallRegistryInput): UninstallRe
   const appName = input.appName ?? APP_NAME
   const publisher = input.publisher ?? PUBLISHER
   const exeQuoted = `"${input.installedExe}"`
+  /* 有独立卸载启动器时 UninstallString 直接指向它（manifest 带 requireAdministrator，Windows 自动提权） */
+  const uninstallCommand =
+    input.uninstallerPath && input.uninstallerPath.trim()
+      ? `"${input.uninstallerPath.trim()}"`
+      : `${exeQuoted} --uninstall`
   const sizeKb = Math.max(1, Math.round(input.bytes / 1024))
   return [
     { name: 'DisplayName', type: 'REG_SZ', value: appName },
@@ -77,7 +93,7 @@ export function buildUninstallValues(input: UninstallRegistryInput): UninstallRe
     { name: 'Publisher', type: 'REG_SZ', value: publisher },
     { name: 'InstallLocation', type: 'REG_SZ', value: input.targetDir },
     { name: 'DisplayIcon', type: 'REG_SZ', value: `${input.installedExe},0` },
-    { name: 'UninstallString', type: 'REG_SZ', value: `${exeQuoted} --uninstall` },
+    { name: 'UninstallString', type: 'REG_SZ', value: uninstallCommand },
     { name: 'URLInfoAbout', type: 'REG_SZ', value: 'https://xn--6rso4u4lc86ad09c.top/pdf/' },
     { name: 'NoModify', type: 'REG_DWORD', value: '1' },
     { name: 'NoRepair', type: 'REG_DWORD', value: '1' },
@@ -200,6 +216,11 @@ export function startMenuUninstallLinkName(): string {
 /** 安装目录里的「卸载程序」快捷方式文件名（方便直接进目录找卸载入口） */
 export function installDirUninstallLinkName(): string {
   return '卸载程序.lnk'
+}
+
+/** 安装目录里的独立卸载启动器完整路径 */
+export function installDirUninstallerPath(installDir: string): string {
+  return `${installDir.replace(/[\\/]+$/, '')}\\${UNINSTALLER_NAME}`
 }
 
 /** 开始菜单主快捷方式文件名 */

@@ -39,6 +39,7 @@ import {
   buildUninstallValues,
   encodePowerShell,
   installDirUninstallLinkName,
+  installDirUninstallerPath,
   startMenuLinkName,
   startMenuUninstallLinkName,
   type UninstallRegistryValue
@@ -310,43 +311,34 @@ function installDirUninstallShortcutPath(installDir: string): string {
 }
 
 /**
- * 覆盖安装前先结束占用旧程序文件的进程。
+ * 覆盖安装 / 卸载前先结束占用旧程序文件的进程（26B1V05 重写）。
  *
- * 注意：安装器自己也是主程序 exe（跑在临时目录），而且它的
- * renderer / GPU / utility 子进程同样是这个映像名。只用
- * `taskkill /IM ... /FI "PID ne 自身"` 会把安装器自己的子进程一起杀掉，
- * 界面直接变白/崩溃。这里用 app.getAppMetrics() 取到本进程树的全部 PID
- * 逐个排除，只结束安装目录里跑着的阅读器进程。
- *
- * 26B1V02：进程名改成 QXPDFreader.exe 后，仍要同时结束旧名
- * 「秋夕-PDF阅读器.exe」，否则覆盖升级时旧进程占着同目录文件。
+ * 旧实现用 `taskkill /IM QXPDFreader.exe /F /FI "PID ne 1" /FI ...`：
+ * 多个 /FI 过滤在部分 Windows 版本/环境下并不按预期组合，可能直接报「参数错误」
+ * 导致一个旧进程都没结束，甚至可能把安装器/卸载器自己的子进程杀掉。
+ * 26B1V05 改成 PowerShell 枚举进程后按 PID 排除本进程树，再逐个 Stop-Process：
+ *   · 安装器：排除自己的 renderer / GPU / utility 子进程；
+ *   · 卸载器：排除自己整棵进程树，结束用户还开着的阅读器进程。
+ * 同时清理旧版中文名 exe 进程与守护进程 QiuXiGuard.exe。
  */
-async function stopRunningApp(installedExe: string): Promise<void> {
+async function stopRunningApp(_installedExe: string): Promise<void> {
   if (process.platform !== 'win32') return
   try {
-    await execFileAsync('taskkill.exe', ['/IM', 'QiuXiGuard.exe', '/F'], {
-      windowsHide: true,
-      timeout: 4000
-    }).catch(() => undefined)
-    /* 旧中文名不是安装器自己，直接按映像名结束即可 */
-    await execFileAsync('taskkill.exe', ['/IM', LEGACY_EXE_NAME, '/F'], {
-      windowsHide: true,
-      timeout: 4000
-    }).catch(() => undefined)
-    if (existsSync(installedExe)) {
-      const ownPids = new Set<number>([process.pid])
-      try {
-        for (const metric of app.getAppMetrics()) ownPids.add(metric.pid)
-      } catch {
-        /* 拿不到指标时至少排除主进程 */
-      }
-      const args = ['/IM', EXE_NAME, '/F']
-      for (const pid of ownPids) args.push('/FI', `PID ne ${pid}`)
-      await execFileAsync('taskkill.exe', args, {
-        windowsHide: true,
-        timeout: 4000
-      }).catch(() => undefined)
+    await runCommand(systemExe('taskkill.exe'), ['/IM', 'QiuXiGuard.exe', '/F'], 4000)
+    const ownPids = new Set<number>([process.pid])
+    try {
+      for (const metric of app.getAppMetrics()) ownPids.add(metric.pid)
+    } catch {
+      /* 拿不到指标时至少排除主进程 */
     }
+    const ownList = [...ownPids].join(',')
+    const script = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      `$own = @(${ownList})`,
+      "Get-Process | Where-Object { ($_.ProcessName -ieq 'QXPDFreader' -or $_.ProcessName -ieq '秋夕-PDF阅读器') -and ($own -notcontains $_.Id) } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }"
+    ].join('\r\n')
+    const stopped = await runPowerShell(script, 12000)
+    ilog(`结束占用程序文件的旧进程：PowerShell ${stopped ? '成功' : '失败'}（排除本进程树 PID ${ownList}）`)
     await new Promise((r) => setTimeout(r, 700))
   } catch {
     /* 没有运行中的旧进程很正常 */
@@ -556,10 +548,11 @@ async function writeUninstallRegistry(
   targetDir: string,
   installedExe: string,
   bytes: number,
-  version: string
+  version: string,
+  uninstallerPath = ''
 ): Promise<string[]> {
   const warnings: string[] = []
-  const values = buildUninstallValues({ targetDir, installedExe, bytes, version })
+  const values = buildUninstallValues({ targetDir, installedExe, bytes, version, uninstallerPath })
   const details: string[] = []
 
   for (const key of [UNINSTALL_KEY, UNINSTALL_KEY_HKCU]) {
@@ -679,8 +672,8 @@ function userDataCandidates(): string[] {
 }
 
 /**
- * 卸载后延迟删除安装目录：当前 exe 正在运行，不能当场删自己。
- * 由 cmd 等待约 3 秒后执行 rmdir（尝试两次，避开进程退出收尾）。
+ * 卸载后延迟删除安装目录：当前卸载器（以及 Uninstall.exe 启动器）正在运行，不能当场删自己。
+ * 由 cmd 反复尝试 rmdir，避开进程退出收尾与安全软件短暂占用。
  */
 function scheduleSelfDelete(installDir: string): void {
   if (process.platform !== 'win32') return
@@ -693,15 +686,16 @@ function scheduleSelfDelete(installDir: string): void {
   const attempts = Array.from({ length: 20 }, () => `ping 127.0.0.1 -n 2 >nul & rmdir /s /q "${dir}" 2>nul`)
   const cmd = attempts.join(' & ')
   try {
-    const child = spawn('cmd.exe', ['/d', '/s', '/c', cmd], {
+    const child = spawn(systemExe('cmd.exe'), ['/d', '/s', '/c', cmd], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
       cwd: app.getPath('temp')
     })
+    child.once('error', (error) => ilog(`延迟删除命令启动失败：${errText(error)}`))
     child.unref()
-  } catch {
-    /* 删除失败不影响卸载完成提示 */
+  } catch (error) {
+    ilog(`延迟删除命令异常：${errText(error)}`)
   }
 }
 
@@ -858,27 +852,36 @@ function registerInstallerIpc(sourceDir: string): void {
         await removeIfExists(legacyStartMenuShortcutPath())
       }
       /*
-       * 卸载入口（26B1V04：开始菜单 + 安装目录两处都放）：
+       * 卸载入口（26B1V05：开始菜单 + 安装目录两处都放，目标统一为独立卸载启动器）：
        *   · 开始菜单产品文件夹：`卸载 秋夕-PDF阅读器.lnk`
        *   · 安装目录：`卸载程序.lnk`
-       * 「设置 → 应用」里的卸载项由下面的注册表项提供，三处都指向同一条卸载程序
-       * （QXPDFreader.exe --uninstall）。
+       *   · 「设置 → 应用」里的卸载项由下面的注册表项提供
+       * 三处全部指向安装目录里的 `Uninstall.exe`（NSIS 编译的极简启动器，
+       * manifest 带 requireAdministrator：Windows 直接弹 UAC 并以管理员身份启动它，
+       * 它再拉起 `QXPDFreader.exe --uninstall --uninstall-elevated` 显示自写 HTML 卸载界面）。
+       * 这样不再依赖安装目录里的主程序自己用 PowerShell 提权。
+       * 万一旧包里没有 Uninstall.exe，退回旧方式（主程序带 --uninstall）。
        */
+      const uninstallerPath = installDirUninstallerPath(targetDir)
+      const hasUninstaller = existsSync(uninstallerPath)
+      const uninstallTarget = hasUninstaller ? uninstallerPath : installedExe
+      const uninstallArgs = hasUninstaller ? undefined : '--uninstall'
+      ilog(`卸载启动器：${hasUninstaller ? uninstallerPath : '缺失，回退为 QXPDFreader.exe --uninstall'}`)
       const uninstallDescription = `卸载 ${APP_NAME}`
       if (!(await createShortcut(
         startMenuUninstallShortcutPath(),
-        installedExe,
+        uninstallTarget,
         targetDir,
-        '--uninstall',
+        uninstallArgs,
         uninstallDescription
       ))) {
         warnings.push('开始菜单卸载快捷方式创建失败')
       }
       if (!(await createShortcut(
         installDirUninstallShortcutPath(targetDir),
-        installedExe,
+        uninstallTarget,
         targetDir,
-        '--uninstall',
+        uninstallArgs,
         uninstallDescription
       ))) {
         warnings.push('安装目录卸载快捷方式创建失败')
@@ -886,7 +889,13 @@ function registerInstallerIpc(sourceDir: string): void {
 
       sendProgress({ stage: 'registry', percent: 99, text: '正在写入卸载信息…' })
       warnings.push(
-        ...(await writeUninstallRegistry(targetDir, installedExe, bytes, displayVersion()))
+        ...(await writeUninstallRegistry(
+          targetDir,
+          installedExe,
+          bytes,
+          displayVersion(),
+          hasUninstaller ? uninstallerPath : ''
+        ))
       )
       ilog(`安装收尾：${warnings.length ? `警告 ${warnings.join(' | ')}` : '无警告'}`)
 
@@ -927,27 +936,33 @@ function registerInstallerIpc(sourceDir: string): void {
 
   /*
    * 26B1V04：允许在安装界面里直接启动已安装版本的卸载程序。
-   * 用户重新运行安装包时会看到「卸载已安装的版本」按钮，不必先去设置里找。
+   * 26B1V05：优先启动安装目录里的 Uninstall.exe 启动器（自带管理员 manifest，
+   * 由系统弹 UAC），没有时才退回旧的 QXPDFreader.exe --uninstall。
    */
   ipcMain.handle('installer:uninstall-existing', async () => {
     if (process.platform !== 'win32') {
       return { ok: false, error: '当前系统不支持 Windows 卸载程序' }
     }
-    const candidates = [
-      join(DEFAULT_INSTALL_DIR, EXE_NAME),
-      join(DEFAULT_INSTALL_DIR, LEGACY_EXE_NAME)
-    ]
-    const target = candidates.find((candidate) => existsSync(candidate))
-    if (!target) {
-      return { ok: false, error: '未找到已安装的主程序，可能已经被卸载' }
+    const uninstallerPath = installDirUninstallerPath(DEFAULT_INSTALL_DIR)
+    const legacyExe = join(DEFAULT_INSTALL_DIR, EXE_NAME)
+    let command = ''
+    let args: string[] = []
+    if (existsSync(uninstallerPath)) {
+      command = uninstallerPath
+    } else if (existsSync(legacyExe)) {
+      command = legacyExe
+      args = ['--uninstall']
+    } else {
+      return { ok: false, error: '未找到已安装的卸载程序，可能已经被卸载' }
     }
     try {
-      ilog(`从安装界面启动卸载程序：${target}`)
-      const child = spawn(target, ['--uninstall'], {
+      ilog(`从安装界面启动卸载程序：${command}${args.length ? ` ${args.join(' ')}` : ''}`)
+      const child = spawn(command, args, {
         detached: true,
         stdio: 'ignore',
         windowsHide: false
       })
+      child.once('error', (error) => ilog(`启动卸载程序失败：${errText(error)}`))
       child.unref()
       return { ok: true }
     } catch (error) {
@@ -1064,6 +1079,9 @@ function registerUninstallIpc(): void {
 export async function runInstallerMode(options: InstallerModeOptions): Promise<void> {
   /* 启动时先缓存版本号：安装过程中源目录可能被外部清理，之后不再依赖它 */
   cachedVersion = displayVersion()
+  ilog(
+    `进入${options.uninstall ? '卸载' : '安装'}模式（elevated=${options.uninstallElevated}，源=${options.source || '无'}，exe=${process.execPath}）`
+  )
 
   /*
    * 安装器需要一个临时 userData，避免在用户真正的配置目录里留下
@@ -1079,26 +1097,40 @@ export async function runInstallerMode(options: InstallerModeOptions): Promise<v
 
   if (options.uninstall && process.platform === 'win32' && !options.uninstallElevated) {
     /*
-     * 卸载要写 HKLM 并删除 Program Files 下的文件：非管理员时通过
-     * PowerShell RunAs 以管理员身份重新拉起自己（一次 UAC 确认）。
+     * 兼容旧快捷方式（直接 `QXPDFreader.exe --uninstall`）：
+     * 非管理员时通过 PowerShell RunAs 以管理员身份重新拉起自己（一次 UAC 确认）。
+     * 26B1V05 起新装的入口都指向独立启动器 Uninstall.exe（manifest 自带 requireAdministrator），
+     * 不再走这里；这里保留并修好：用绝对路径 powershell.exe、正确转义路径、
+     * 把失败写进安装日志，避免像旧版那样静默失败（用户点了「卸载」毫无反应）。
      */
+    const exe = process.execPath
+    const psPath = systemExe('WindowsPowerShell\\v1.0\\powershell.exe')
+    const quotedExe = `'${exe.replace(/'/g, "''")}'`
+    const script = `Start-Process -FilePath ${quotedExe} -ArgumentList '--uninstall --uninstall-elevated' -Verb RunAs`
+    ilog(`非管理员 --uninstall：通过 PowerShell 提权重新启动 ${exe}`)
     try {
-      const exe = process.execPath
       const child = spawn(
-        'powershell.exe',
+        psPath,
         [
           '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
           '-WindowStyle',
           'Hidden',
           '-Command',
-          `Start-Process -FilePath "${exe.replace(/"/g, '')}" -ArgumentList '--uninstall','--uninstall-elevated' -Verb RunAs`
+          script
         ],
         { detached: true, stdio: 'ignore', windowsHide: true }
       )
+      child.once('error', (error) => {
+        ilog(`PowerShell 提权启动失败：${errText(error)}`)
+      })
       child.unref()
-    } catch {
-      /* 拉起失败时继续以当前权限尝试 */
+    } catch (error) {
+      ilog(`PowerShell 提权异常：${errText(error)}`)
     }
+    await new Promise((r) => setTimeout(r, 250))
     app.quit()
     return
   }

@@ -164,6 +164,71 @@ SectionEnd
 mkdirSync(join(root, 'release'), { recursive: true })
 writeFileSync(nsiPath, nsi, 'utf8')
 
+/*
+ * ── 生成独立卸载启动器 Uninstall.exe（26B1V05）──
+ *
+ * 和安装包同一套思路：真正界面仍是应用内的自写 HTML 卸载页（--uninstall 模式）。
+ * 这里只额外编译一个极小的 NSIS 启动器放进 win-unpacked 根目录，随安装一起复制到安装目录：
+ *   · manifest 带 RequestExecutionLevel admin → 由 Windows 负责弹 UAC 提权，
+ *     不再依赖安装目录里的主程序自己 spawn PowerShell -Verb RunAs；
+ *     （26B1V04 用户反馈设置里点卸载、点目录里快捷方式都没反应，排查为这条提权链没跑通。）
+ *   · 提权后执行 `"$EXEDIR\QXPDFreader.exe" --uninstall --uninstall-elevated`，
+ *     显示的仍是自写 HTML 卸载界面；
+ *   · 「设置 → 应用」的 UninstallString、开始菜单/安装目录卸载快捷方式都指向本启动器。
+ *
+ * 同样禁止事后 resedit 改写（NSIS 会校验头部）；版本资源直接写在脚本里。
+ */
+const uninstallerOut = join(unpacked, 'Uninstall.exe')
+const uninstallerNsiPath = join(root, 'release', 'uninstall-launcher.generated.nsi')
+const uninstallerNsi = `; 由 scripts/build-html-installer.mjs 自动生成 —— 不要手改
+; 极简卸载启动器：提权后拉起主程序的 --uninstall-elevated（界面是应用内自写 HTML 卸载页）。
+Unicode true
+Name "${productName} 卸载程序"
+Caption "${productName} 卸载程序"
+OutFile "${toPosix(uninstallerOut)}"
+Icon "${toPosix(iconPath)}"
+SilentInstall silent
+AutoCloseWindow true
+ShowInstDetails nevershow
+RequestExecutionLevel admin
+SetCompressor /SOLID zlib
+VIProductVersion "${numeric}"
+VIAddVersionKey /LANG=2052 "ProductName" "${productName} 卸载程序"
+VIAddVersionKey /LANG=2052 "CompanyName" "${publisher}"
+VIAddVersionKey /LANG=2052 "FileDescription" "${productName} ${version} 卸载程序"
+VIAddVersionKey /LANG=2052 "FileVersion" "${version}"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${version}"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyright (C) 2026 ${publisher}"
+VIAddVersionKey /LANG=2052 "OriginalFilename" "Uninstall.exe"
+
+; 注意：NSIS 把名为 "Uninstall" 的节保留给卸载器生成，这里必须用普通节名
+Section "Launch"
+  IfFileExists "$EXEDIR\\${executableName}.exe" found
+    MessageBox MB_OK|MB_ICONEXCLAMATION "找不到 ${executableName}.exe，无法启动卸载程序。"
+    Quit
+  found:
+  ExecWait '"$EXEDIR\\${executableName}.exe" --uninstall --uninstall-elevated'
+SectionEnd
+`
+writeFileSync(uninstallerNsiPath, uninstallerNsi, 'utf8')
+
+const makensis = findMakensis()
+console.log(`[installer] makensis: ${makensis}`)
+
+/* 先清掉可能残留的旧启动器，再编译（NSIS 会直接覆盖 OutFile） */
+if (existsSync(uninstallerOut)) {
+  try {
+    const { rmSync } = await import('node:fs')
+    rmSync(uninstallerOut)
+  } catch {
+    /* 忽略 */
+  }
+}
+console.log('[installer] 正在编译独立卸载启动器 Uninstall.exe …')
+run(makensis, [uninstallerNsiPath])
+if (!existsSync(uninstallerOut)) throw new Error('卸载启动器 Uninstall.exe 未生成')
+console.log(`[installer] 卸载启动器: ${uninstallerOut}（${statSync(uninstallerOut).size} 字节）`)
+
 /* 清理上次产物，避免误把旧安装包当成本次结果 */
 if (existsSync(outFile)) {
   try {
@@ -174,8 +239,6 @@ if (existsSync(outFile)) {
   }
 }
 
-const makensis = findMakensis()
-console.log(`[installer] makensis: ${makensis}`)
 console.log(`[installer] 正在编译 HTML 安装包 ${version} …`)
 run(makensis, [nsiPath])
 

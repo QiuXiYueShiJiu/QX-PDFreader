@@ -16,6 +16,7 @@ import {
   DEFAULT_INSTALL_DIR,
   EXE_NAME,
   PUBLISHER,
+  UNINSTALLER_NAME,
   UNINSTALL_KEY,
   UNINSTALL_KEY_HKCU,
   buildRegFile,
@@ -25,6 +26,7 @@ import {
   encodePowerShell,
   expandRegRoot,
   installDirUninstallLinkName,
+  installDirUninstallerPath,
   psQuote,
   regFileEscape,
   startMenuUninstallLinkName
@@ -45,6 +47,7 @@ test('卸载登记值包含 Windows 设置识别所需的全部字段', () => {
   assert.equal(byName.DisplayVersion.value, '26B1V04')
   assert.equal(byName.InstallLocation.value, SAMPLE.targetDir)
   assert.equal(byName.DisplayIcon.value, `${SAMPLE.installedExe},0`)
+  /* 未提供独立启动器时退回主程序 --uninstall（旧式兜底） */
   assert.equal(byName.UninstallString.value, `"${SAMPLE.installedExe}" --uninstall`)
   assert.equal(byName.UninstallString.type, 'REG_SZ')
   assert.equal(byName.NoModify.type, 'REG_DWORD')
@@ -119,4 +122,16 @@ test('注册表 PowerShell 兜底脚本使用 HKLM:/HKCU: 提供程序路径与�
 test('卸载快捷方式文件名覆盖开始菜单与安装目录两个入口', () => {
   assert.equal(startMenuUninstallLinkName(), '卸载 秋夕-PDF阅读器.lnk')
   assert.equal(installDirUninstallLinkName(), '卸载程序.lnk')
+})
+
+test('有独立卸载启动器时 UninstallString 指向 Uninstall.exe（自带管理员 manifest）', () => {
+  const uninstallerPath = installDirUninstallerPath(SAMPLE.targetDir)
+  assert.equal(UNINSTALLER_NAME, 'Uninstall.exe')
+  assert.equal(uninstallerPath, 'C:\\Program Files\\QXClass\\PDFreader\\Uninstall.exe')
+  const values = buildUninstallValues({ ...SAMPLE, uninstallerPath })
+  const byName = Object.fromEntries(values.map((v) => [v.name, v]))
+  assert.equal(byName.UninstallString.value, `"${uninstallerPath}"`)
+  assert.ok(!byName.UninstallString.value.includes('--uninstall'))
+  /* 展示图标仍指向主程序，设置里显示的是应用自己的图标 */
+  assert.equal(byName.DisplayIcon.value, `${SAMPLE.installedExe},0`)
 })
