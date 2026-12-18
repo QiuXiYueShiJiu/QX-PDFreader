@@ -30,8 +30,12 @@ export function MarketPanel(): JSX.Element | null {
   const installTheme = useViewer((s) => s.installTheme)
   const marketSource = useViewer((s) => s.settings.marketSource)
   const setMarketSource = useViewer((s) => s.setMarketSource)
+  const settings = useViewer((s) => s.settings)
   // 正在安装的主题 id（用于按钮禁用与「安装中…」文案）
   const [busy, setBusy] = useState('')
+  /* 已装主题包与当前正在用的主题包：卡片上直接标出「使用中 / 已安装」 */
+  const installedThemeIds = new Set(settings.customThemes.map((t) => t.id))
+  const activeThemeId = settings.theme === 'custom' ? settings.customThemeId : ''
 
   // 首次打开且还没有清单时触发加载
   useEffect(() => {
@@ -114,15 +118,26 @@ export function MarketPanel(): JSX.Element | null {
         ) : null}
 
         <div className="market__grid">
-          {(items ?? []).map((item) => (
-            <article className="market__item" key={item.id} data-market-item={item.id}>
+          {(items ?? []).map((item) => {
+            const active = activeThemeId === item.id
+            const installed = installedThemeIds.has(item.id)
+            return (
+            <article
+              className={`market__item ${active ? 'is-active' : ''}`}
+              key={item.id}
+              data-market-item={item.id}
+              data-market-active={active ? '1' : '0'}
+            >
               <div className="market__preview" style={{ background: `rgb(${item.theme.bg})` }}>
                 <span className="market__dot" style={{ background: `rgb(${item.theme.accent})` }} />
                 <span className="market__line" style={{ background: `rgb(${item.theme.text})` }} />
                 <span className="market__line market__line--short" style={{ background: `rgb(${item.theme.muted})` }} />
               </div>
               <div className="market__body">
-                <h3 className="market__name">{item.name}</h3>
+                <h3 className="market__name">
+                  {item.name}
+                  {active ? <span className="market__badge">使用中</span> : installed ? <span className="market__badge market__badge--soft">已安装</span> : null}
+                </h3>
                 <p className="market__desc">{item.desc ?? '主题扩展包'}</p>
                 <p className="market__meta">
                   {item.author ? `${item.author} · ` : ''}
@@ -139,15 +154,21 @@ export function MarketPanel(): JSX.Element | null {
                   setBusy(item.id)
                   try {
                     await installTheme(item)
+                    useViewer.getState().showToast(
+                      active ? `已重新应用主题「${item.name}」` : `已安装并启用主题「${item.name}」`,
+                      2400
+                    )
                   } finally {
                     setBusy('')
                   }
                 }}
               >
-                <Download size={14} /> {busy === item.id ? '安装中…' : '安装并启用'}
+                <Download size={14} />{' '}
+                {busy === item.id ? '安装中…' : active ? '重新应用' : installed ? '重新应用' : '安装并启用'}
               </button>
             </article>
-          ))}
+            )
+          })}
         </div>
       </div>
     </div>

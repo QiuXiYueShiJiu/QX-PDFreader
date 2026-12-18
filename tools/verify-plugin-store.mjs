@@ -120,10 +120,11 @@ exports.activate = function (api) {
     main: 'main.js'
   }
   const badMain = `
-exports.activate = function (api) {
+exports.activate = async function (api) {
   var blocked = 'not-tried'
   try {
-    api.ui.notify('hello')
+    // api 方法都是 Promise；权限拒绝表现为 reject，必须 await 才能捕获
+    await api.ui.notify('hello')
     blocked = 'allowed'
   } catch (e) {
     blocked = 'blocked'
@@ -146,7 +147,36 @@ exports.activate = function (api) {
   const badPath = join(TMP, 'qx-no-perm.qxplugin')
   writeFileSync(badPath, badZip)
 
-  return { goodPath, badPath }
+  /* 26B1V03：小组件示例接口 —— 激活时在右下角放一个小组件，命令里更新文字 */
+  const widgetManifest = {
+    id: 'qx.widget',
+    name: '小组件自检',
+    version: '1.0.0',
+    description: '验证悬浮小组件接口',
+    permissions: ['ui.widget'],
+    main: 'main.js'
+  }
+  const widgetMain = `
+exports.activate = async function (api) {
+  await api.ui.addWidget({ id: 'probe-widget', slot: 'bottom-right', title: '自检', text: 'CW-1', accent: '#4c6ef5' })
+  api.commands.register({
+    id: 'bump',
+    label: '改小组件',
+    async run() {
+      await api.ui.updateWidget('probe-widget', { text: 'CW-2' })
+      return true
+    }
+  })
+}
+`
+  const widgetZip = zipSync({
+    'manifest.json': encoder.encode(JSON.stringify(widgetManifest, null, 2)),
+    'main.js': encoder.encode(widgetMain)
+  })
+  const widgetPath = join(TMP, 'qx-widget.qxplugin')
+  writeFileSync(widgetPath, widgetZip)
+
+  return { goodPath, badPath, widgetPath }
 }
 
 async function main() {
@@ -181,17 +211,33 @@ async function main() {
   check('① 标题是「插件商店」', panel?.title === '插件商店', panel?.title ?? '')
   check('② 面板里没有主题卡片（与主题商店分家）', panel?.hasThemeStoreInside === false)
 
-  /* ③ 装两个包 */
-  const { goodPath, badPath } = buildPackages()
+  /* ③ 装三个包（正常 / 越权 / 小组件） */
+  const { goodPath, badPath, widgetPath } = buildPackages()
   const installGood = await ev(`
     const s = window.__store.getState()
     const r = await window.pdfApp.plugins.installPath(${JSON.stringify(goodPath)})
     const r2 = await window.pdfApp.plugins.installPath(${JSON.stringify(badPath)})
+    const r3 = await window.pdfApp.plugins.installPath(${JSON.stringify(widgetPath)})
     await s.loadPlugins()
-    return { good: r, bad: r2 }
+    await new Promise((r) => setTimeout(r, 500))
+    return { good: r, bad: r2, widget: r3 }
   `)
   check('③ 正常插件安装成功', installGood?.good?.ok === true, installGood?.good?.error ?? '')
   check('③ 越权插件（清单合法）也能装上，权限问题留到运行期', installGood?.bad?.ok === true, installGood?.bad?.error ?? '')
+  check('③ 小组件插件安装成功', installGood?.widget?.ok === true, installGood?.widget?.error ?? '')
+
+  const widgetShown = await ev(`
+    const s = window.__store.getState()
+    s.setShowPluginStore(false)
+    await new Promise((r) => setTimeout(r, 300))
+    const el = document.querySelector('[data-plugin-widget="qx.widget:probe-widget"]')
+    return { exists: !!el, text: el?.querySelector('.qx-widget__text')?.textContent ?? '', title: el?.querySelector('.qx-widget__title')?.textContent ?? '' }
+  `)
+  check('③ 插件小组件显示在右下角（文字 CW-1）', widgetShown?.exists === true && widgetShown?.text === 'CW-1', widgetShown?.text ?? '')
+  await ev(`window.pdfApp.plugins.run('qx.widget:bump')`)
+  await sleep(300)
+  const widgetUpdated = await ev(`document.querySelector('[data-plugin-widget="qx.widget:probe-widget"] .qx-widget__text')?.textContent ?? ''`)
+  check('③ updateWidget 实时刷新文字（CW-2）', widgetUpdated === 'CW-2', String(widgetUpdated))
 
   const listed = await ev(`
     const s = window.__store.getState()
@@ -260,13 +306,18 @@ async function main() {
     const r1 = await window.pdfApp.plugins.uninstall('qx.probe')
     const r2 = await window.pdfApp.plugins.uninstall('qx.no-perm')
     await s.loadPlugins()
+    const r3 = await window.pdfApp.plugins.uninstall('qx.widget')
+    await s.loadPlugins()
+    await new Promise((r) => setTimeout(r, 300))
     const left = (await window.pdfApp.plugins.list()).map((p) => p.id)
     const cmds = (await window.pdfApp.plugins.commands()).map((c) => c.id)
-    return { r1, r2, left, cmds }
+    const widgetGone = !document.querySelector('[data-plugin-widget="qx.widget:probe-widget"]')
+    return { r1, r2, r3, left, cmds, widgetGone }
   `)
-  check('⑦ 卸载成功', removed?.r1?.ok === true && removed?.r2?.ok === true)
-  check('⑦ 列表里不再有这两个插件', (removed?.left ?? []).length === 0, (removed?.left ?? []).join(','))
+  check('⑦ 卸载成功', removed?.r1?.ok === true && removed?.r2?.ok === true && removed?.r3?.ok === true)
+  check('⑦ 列表里不再有这些插件', (removed?.left ?? []).length === 0, (removed?.left ?? []).join(','))
   check('⑦ 命令表也清空了', (removed?.cmds ?? []).length === 0)
+  check('⑦ 卸载后小组件同步消失', removed?.widgetGone === true)
 
   /* 收尾：面板关掉，别影响后面的用例 */
   await ev(`

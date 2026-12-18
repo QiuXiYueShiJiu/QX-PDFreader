@@ -1,165 +1,266 @@
 # 插件运行时 API（`.qxplugin`）
 
-> 版本：客户端 **2.0.1.0** 起。本文是实现契约，与 `src/main/plugins.ts` 一一对应。
-> 市场清单协议见 [API.md](./API.md)；类型声明见 [`../schema/qxplugin.d.ts`](../schema/qxplugin.d.ts)。
+> 版本：客户端 **26B1V03**（插件 API v2）。本文与 `src/main/plugins.ts`、
+> `plugin-host.ts`、`plugin-broker.ts` 一一对应；类型声明见
+> [`../schema/qxplugin.d.ts`](../schema/qxplugin.d.ts)。
+>
+> ★ **所有 API 方法都是异步的（返回 Promise），调用必须 `await`。**
+> 2.0.1 时代插件跑在 vm 里所以是同步返回；现在插件运行在独立
+> utilityProcess 里，每次调用都要跨进程往返。旧示例里 `api.document.getPath()`
+> 不 await 拿到的是 Promise，`api.ui.notify` 不声明权限也不 await 会被拒绝 ——
+> 这就是「示例插件跑不起来」的原因，已随示例一起修正。
 
-## 0. 两种扩展，别混
+## 0. 包结构
 
-| | 主题包（theme） | 插件（plugin） |
-|---|---|---|
-| 能做什么 | **只换配色**，纯数据 | **执行代码**，调用受控 API |
-| 入口 | 设置 → 外观 → 主题商店 | 右栏 → 插件商店 |
-| 包内文件 | `manifest.json` + `theme.json` | `manifest.json` + `main.js` |
-| 权限 | 无（不执行代码） | 五项，见 §3 |
-| 风险 | 无 | 可读写文件 / 联网，安装前请核对权限 |
-
-## 1. 包结构
-
-`.qxplugin` 就是一个 zip，根目录必须平铺（不要多套一层目录）：
+`.qxplugin` 就是一个 zip（根目录平铺，不要多套一层目录）：
 
 ```
-my-plugin.qxplugin
+clock-widget.qxplugin
 ├── manifest.json     必需
 ├── main.js           必需（或 manifest.main 指定的文件名）
-└── icon.png          可选，64×64，商店列表里显示
+└── icon.png          可选
 ```
-
-## 2. manifest.json
-
-```json
-{
-  "id": "my-word-counter",
-  "name": "字数统计",
-  "version": "1.0.0",
-  "author": "某某",
-  "description": "统计当前页字数并弹窗显示",
-  "minAppVersion": "2.0.1.0",
-  "permissions": ["document.read", "ui.dialog"],
-  "main": "main.js"
-}
-```
-
-| 字段 | 必填 | 约束 |
-|---|---|---|
-| `id` | ✅ | `^[a-z0-9][a-z0-9._-]{1,63}$`，全局唯一，装过之后不要改（改了等于另一个插件） |
-| `name` | ✅ | 展示名，建议 ≤ 20 字 |
-| `version` | ✅ | 语义化版本 `MAJOR.MINOR.PATCH` |
-| `author` | | 作者署名 |
-| `description` | | 一句话说明，商店详情页显示 |
-| `minAppVersion` | | 低于此版本的客户端不加载 |
-| `permissions` | | 不写 = 无任何权限，见 §3 |
-| `main` | | 入口文件名，默认 `main.js` |
-| `icon` | | 图标文件名 |
-
-## 3. 五项权限
-
-**不声明就调不了**：调用时直接抛错，错误信息带插件 id 与权限名，用户在弹框里能看到是谁越权。
-
-| 权限 | 放行什么 | 具体行为 | 风险提示 |
-|---|---|---|---|
-| `document.read` | 读当前文档 | `document.getPath()` / `document.getText()` | 会拿到文件路径与当前页全文 |
-| `files.write` | 写文件 | `files.save(name, content)`，**必须走系统保存对话框** | 只能写到用户亲自选的路径 |
-| `network` | 联网 | `net.fetchText(url)`，只允许 `http/https` | 请求经系统代理与证书链 |
-| `ui.dialog` | 弹原生框 | `ui.notify()` / `ui.confirm()` | 插件不能自绘窗口，只能用系统对话框 |
-| `settings.write` | 读写设置 | `settings.get()`；**`set()` 当前未开放**，会抛错 | 本版只读 |
-
-> 当前版本 `settings.set()` 是显式未开放的桩：调用会抛
-> 「修改设置需要在界面上显式确认，当前版本尚未开放写入」。写声明时不要依赖它。
-
-## 4. 运行时对象 `api`
 
 入口 `main.js` 必须导出 `activate(api)`：
 
 ```js
 module.exports = {
-  activate(api) {
+  async activate(api) {
+    // 注册命令、添加小组件、订阅事件……
     api.commands.register({
-      id: 'count',
-      label: '统计字数',
-      run() {
-        const text = api.document.getText()
-        api.ui.notify(`当前页 ${text.replace(/\s/g, '').length} 字`)
+      id: 'hello',
+      label: '打个招呼',
+      async run() {
+        await api.ui.toast('你好', 'success')
       }
     })
   }
 }
 ```
 
-### 4.1 `api.manifest`
+- `activate` 可以是 `async`：客户端会等它完成（含内部 `await`）后才把插件标为就绪，
+  之后命令才会出现在工具栏；
+- 启动阶段限时 5 秒，超时或抛错都会判启动失败，并在插件商店「已装」里显示原因。
 
-只读快照：`{ id, name, version, permissions }`。**不要**试图改它。
+## 1. manifest.json
 
-### 4.2 `api.document` — 需 `document.read`
+```json
+{
+  "id": "clock-widget",
+  "name": "右下角时钟",
+  "version": "1.0.0",
+  "author": "秋夕月拾旧",
+  "description": "在屏幕右下角显示当前时间与日期",
+  "permissions": ["ui.widget"],
+  "main": "main.js"
+}
+```
+
+| 字段 | 必填 | 约束 |
+|---|---|---|
+| `id` | ✅ | `^[a-z0-9][a-z0-9._-]{1,63}$`，全局唯一，装上后不要改 |
+| `name` | ✅ | 展示名，建议 ≤ 20 字 |
+| `version` | ✅ | `MAJOR.MINOR.PATCH` |
+| `author` / `description` | | 商店展示用 |
+| `minAppVersion` | | 清单筛选用 |
+| `permissions` | | 不写 = 无任何权限，见 §2 |
+| `allowedHosts` | | 联网域名白名单（主机名，自动含子域，仅 https） |
+| `main` | | 入口文件名，默认 `main.js` |
+| `icon` | | 图标文件名 |
+
+## 2. 七项权限
+
+**不声明就调不了**：调用时 Promise 直接 reject，错误文案带接口名与所需权限。
+权限由主进程按磁盘上的 manifest 判定，插件子进程里宣称什么都不作数。
+
+| 权限 | 放行接口 | 说明 |
+|---|---|---|
+| `document.read` | `document.*`、`events.*`、`files.read/readBytes`、`zip.readText`、`pdf.createFromText` | 读当前文档、当前页文本与事件 |
+| `files.write` | `files.save` | 只能写到用户在系统保存框里亲自选的路径 |
+| `network` | `net.fetchText` | 只允许 https + 白名单域名；5MB / 30 秒上限 |
+| `ui.dialog` | `ui.notify` / `ui.confirm` / `ui.toast` | 原生提示框与界面轻提示 |
+| `ui.widget` | `ui.addWidget` / `updateWidget` / `removeWidget` / `clearWidgets` | 窗口四角的悬浮小组件 |
+| `ui.style` | `ui.setStyle` / `resetStyle` | 覆盖 7 个主题颜色变量（自动恢复） |
+| `settings.write` | `settings.get` / `settings.set` | 读设置快照；只允许改 accentColor / pageBackground / uiScale |
+
+`api.storage.*`、`api.app.getVersion()`、`api.commands.register`、`api.events.on` 不需要权限。
+
+## 3. API 一览
+
+### 3.1 `api.manifest`
+
+只读快照：`{ id, name, version, permissions }`。
+
+### 3.2 `api.document`（需 `document.read`）
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `getPath()` | `string` | 当前文档路径；未打开文档时为空串 |
-| `getText()` | `string` | 当前页纯文本（由渲染层在翻页时推送） |
+| `await getPath()` | `string` | 当前文档路径；未打开时为空串 |
+| `await getText()` | `string` | 当前页纯文本 |
+| `await getInfo()` | `{ path, fileName, text, page, pageCount }` | 一次取全 |
 
-### 4.3 `api.files` — 需 `files.write`
-
-| 方法 | 返回 | 说明 |
-|---|---|---|
-| `await save(defaultName, content)` | `string` | 弹保存对话框后写入 UTF-8 文本；用户取消返回 `''` |
-
-只能写文本，不支持二进制；路径由用户在选择框里决定，插件无法指定。
-
-### 4.4 `api.net` — 需 `network`
-
-| 方法 | 返回 | 说明 |
-|---|---|---|
-| `await fetchText(url)` | `string` | 只接受 `http(s)`，非 2xx 抛 `HTTP <code>`，返回 body 文本 |
-
-没有 `fetch`、没有 `XMLHttpRequest`——沙箱里也没有 `require`，网络只能走这里。
-
-### 4.5 `api.ui` — 需 `ui.dialog`
-
-| 方法 | 返回 | 说明 |
-|---|---|---|
-| `notify(message)` | `void` | 原生信息框，单个「好」按钮 |
-| `await confirm(message)` | `boolean` | 原生「取消 / 确定」，确定返回 `true` |
-
-### 4.6 `api.settings` — 需 `settings.write`
-
-| 方法 | 返回 | 说明 |
-|---|---|---|
-| `get()` | `object` | 当前返回空对象（接口占位） |
-| `set()` | — | **抛错**，本版未开放 |
-
-### 4.7 `api.commands`
+### 3.3 `api.events`（事件只推给声明了 `document.read` 的插件）
 
 | 方法 | 说明 |
 |---|---|
-| `register({ id, label, run })` | 注册命令，出现在上栏「工具」选项卡的「插件」组 |
+| `const off = api.events.on('document:change', fn)` | 切换文档时触发 `{ path, fileName, page, pageCount }` |
+| `api.events.on('page:change', fn)` | 翻页 / 总页数变化时触发 `{ path, page, pageCount }` |
 
-- 命令的全局 id 是 `<插件 id>:<你的 id>`，不会和别的插件撞名；
-- 三个字段缺一不可，`run` 必须是函数；
-- `run` 抛错时，客户端会弹原生框问「禁用还是重试」，选重试只重试一次。
+`off()` 取消订阅。
 
-## 5. 沙箱边界（重要）
+### 3.4 `api.app`
 
-插件运行在 `node:vm` 上下文里，注入的全局只有：
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `await getVersion()` | `string` | 应用版本号 |
 
+### 3.5 `api.files`
+
+| 方法 | 所需权限 | 返回 | 说明 |
+|---|---|---|---|
+| `await save(defaultName, content)` | `files.write` | `string` | 系统保存框后写 UTF-8 文本；取消返回 `''` |
+| `await read(defaultPath?)` | `document.read` | `string` | 系统打开框读文本（≤10MB）；取消返回 `''` |
+| `await readBytes(defaultPath?)` | `document.read` | `{ path, size, base64 } \| null` | 读二进制（≤64MB） |
+
+### 3.6 `api.zip`（需 `document.read`）
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `await readText(base64, entry)` | `string` | 从 zip/docx/xlsx 取一个文本条目（单条 ≤32MB） |
+
+### 3.7 `api.pdf`（需 `document.read`）
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `await createFromText(title, text)` | `string` | 文本排成 A4 PDF 并在新标签页打开，返回生成路径 |
+
+### 3.8 `api.net`（需 `network`）
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `await fetchText(url)` | `string` | 仅 https，域名需在 `allowedHosts` 或内置白名单；非 2xx 抛 `HTTP <status>` |
+
+内置白名单：`raw.githubusercontent.com`、`github.com`、`api.github.com`、`xn--6rso4u4lc86ad09c.top`。
+
+### 3.9 `api.ui`
+
+| 方法 | 所需权限 | 返回 | 说明 |
+|---|---|---|---|
+| `await notify(message)` | `ui.dialog` | `boolean` | 原生信息框（单个「好」） |
+| `await confirm(message)` | `ui.dialog` | `boolean` | 原生取消/确定，确定 `true` |
+| `await toast(message, kind?)` | `ui.dialog` | `boolean` | 界面轻提示，`kind`: `info`/`success`/`warn`/`error` |
+| `await addWidget(widget)` | `ui.widget` | `boolean` | 添加/覆盖悬浮小组件 |
+| `await updateWidget(id, patch)` | `ui.widget` | `boolean` | 局部更新（`title`/`text`/`subtext` 传 `''` 或 `null` 清除） |
+| `await removeWidget(id)` | `ui.widget` | `boolean` | 移除小组件 |
+| `await clearWidgets()` | `ui.widget` | `boolean` | 清空本插件全部小组件 |
+| `await setStyle(style)` | `ui.style` | `boolean` | 覆盖配色变量（`#rrggbb` 或 `"R G B"`） |
+| `await resetStyle()` | `ui.style` | `boolean` | 撤销本插件的配色覆盖 |
+
+**小组件** `addWidget` 参数：
+
+```js
+await api.ui.addWidget({
+  id: 'clock',                    // 1–40 位字母/数字/._-，插件内唯一
+  slot: 'bottom-right',           // top-left | top-right | bottom-left | bottom-right，默认右下
+  title: '当前时间',               // 可选 ≤40 字
+  text: '08:30:05',               // 可选 ≤200 字
+  subtext: '2026年12月18日 周五',   // 可选 ≤80 字
+  accent: '#4c6ef5',              // 可选强调色
+  order: 10                       // 同角落排序，小的靠前
+})
 ```
-module / exports / console / api / setTimeout / clearTimeout
+
+- 小组件只渲染纯文本（不支持 HTML/脚本），点击穿透，不挡阅读和工具条；
+- 底部两角自动避开状态栏；颜色跟随主题（额外用 `accent` 画顶边）；
+- 每个插件最多同时 8 个；插件停用/卸载/崩溃时自动移除。
+
+**配色覆盖** `setStyle` 可写 7 个键：
+`accent`、`bg`、`surface`、`text`、`muted`、`border`、`readerBg`；
+插件停止或调用 `resetStyle()` 时恢复原主题配色。
+
+### 3.10 `api.settings`（需 `settings.write`）
+
+| 方法 | 返回 | 说明 |
+|---|---|---|
+| `await get()` | `{ theme, uiScale, accentColor, pageBackground, performanceMode, appVersion }` | 设置快照 |
+| `await set(patch)` | `boolean` | 只允许 `accentColor`（`#rrggbb`/空串）、`pageBackground`（`#rrggbb`）、`uiScale`（0.8–1.6） |
+
+### 3.11 `api.storage`
+
+插件私有 JSON 存储（无需额外权限）：单值序列化后 ≤64KB，整文件 ≤1MB。
+
+| 方法 | 说明 |
+|---|---|
+| `await get(key)` | 不存在返回 `undefined` |
+| `await set(key, value)` | 值必须可 JSON 序列化 |
+| `await delete(key)` | 返回是否存在并被删除 |
+| `await keys()` | 返回当前全部键 |
+
+### 3.12 `api.commands`
+
+```js
+api.commands.register({ id: 'ping', label: '打个招呼', run: async () => { ... } })
 ```
 
-**没有** `require`、`process`、`fetch`、`document`、`window`、`Buffer`。
-所以：不能用 npm 包、不能读环境变量、不能直接碰 DOM、不能起子进程。
+- 注册后出现在上栏「工具 → 插件」组；
+- 全局 id 为 `<插件 id>:<id>`；
+- `run` 抛错时客户端弹框问「禁用这个插件 / 重试一次」。
 
-- 入口代码同步执行有 **5 秒超时**，超时直接判加载失败；
-- `console.*` 会带上 `[plugin:<id>]` 前缀输出到主进程日志；
-- 加载失败（清单坏了 / 代码抛异常）不会崩应用，插件被标记为错误并在商店里显示原因。
+## 4. 示例：右下角时钟
 
-## 6. 调试
+完整源码见 `QX-PluginIndex` 仓库的 `src/clock-widget/`：
 
-1. 把插件目录放进 `%APPDATA%\秋夕月拾旧-PDF阅读器\plugins\<id>\`
-   （`manifest.json` 与 `main.js` 平铺在这一层）；
-2. 重启应用，主进程日志里会出现 `[plugin] 已加载 <id>@<version>`；
-3. 改完代码需要重启应用才会重新加载（当前版本不做热重载）。
+```js
+// manifest.json: { "id": "clock-widget", "name": "右下角时钟", "version": "1.0.0",
+//   "permissions": ["ui.widget"], "main": "main.js" }
 
-## 7. 版本兼容承诺
+const pad = (n) => String(n).padStart(2, '0')
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+let timer = null
 
-- 新增 API 一律**只增不改**；已有方法的签名不变。
-- 破坏性变更会提升 `minAppVersion` 并在本文档标注迁移说明。
-- 客户端遇到 `manifest.json` 里不认识的字段会忽略，不报错。
+function snapshot() {
+  const d = new Date()
+  return {
+    text: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+    subtext: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]}`
+  }
+}
+
+async function mountClock(api) {
+  await api.ui.addWidget({ id: 'clock', slot: 'bottom-right', title: '当前时间', ...snapshot(), order: 10 })
+  if (timer) clearInterval(timer)
+  timer = setInterval(() => {
+    api.ui.updateWidget('clock', snapshot()).catch((err) => console.warn('更新时钟失败', err))
+  }, 1000)
+}
+
+module.exports = {
+  async activate(api) {
+    await mountClock(api)
+    api.commands.register({
+      id: 'show-clock',
+      label: '时钟：重新显示',
+      async run() {
+        await mountClock(api)
+      }
+    })
+  }
+}
+```
+
+## 5. 沙箱边界与运行环境
+
+- 插件代码跑在 Electron `utilityProcess`（独立子进程），**没有** `require`、`process`、
+  `document`、`window`、`Buffer`、`fetch`；不能用 npm 包、不能碰 DOM、不能起子进程；
+- 可用全局：`module`、`exports`、`console`、`setTimeout` / `clearTimeout`、
+  `setInterval` / `clearInterval`、`api`；
+- 联网只能走 `api.net.fetchText`，文件只能走 `api.files` / `api.storage`；
+- 插件崩溃只影响自己的宿主进程（记录到 crash.log），下次启动自动重试拉起；
+- 启用 / 停用 / 安装 / 卸载**立即生效**，不需要重启应用；
+- 调试：直接改 `plugins/<id>/<version>/main.js` 后，在插件商店「已装」里点一次
+  停用再启用即可重新加载。
+
+## 6. 兼容承诺
+
+- 新增接口只增不改；破坏性变更会提升客户端版本并在本文档标注迁移说明。
+- 客户端遇到 manifest 里不认识的字段会忽略，不报错。

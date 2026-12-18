@@ -54,8 +54,11 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { unzipSync } from 'fflate'
 import { crashLog } from './crash-log'
 import {
+  clearPluginUi,
   findHostedCommand,
   listHostedCommands,
+  listPluginStyles,
+  listPluginWidgets,
   runHostedCommand,
   setCurrentDocument,
   startPlugin,
@@ -126,6 +129,8 @@ const ALLOWED_PERMISSIONS: PluginPermission[] = [
   'files.write',
   'network',
   'ui.dialog',
+  'ui.widget',
+  'ui.style',
   'settings.write'
 ]
 
@@ -365,13 +370,25 @@ export function uninstall(pluginId: string): { ok: boolean; error?: string } {
   return { ok: true }
 }
 
-/** 持久化插件的启用/停用状态（仅接受合法 id，实际启停由 broker 负责）。 */
+/**
+ * 持久化插件的启用/停用状态并**立即生效**（26B1V03）。
+ *
+ * 旧实现只写状态文件，界面却提示「重启后生效」；现在停用直接杀掉该插件宿主
+ * 并撤掉它的命令/组件/配色，启用则当场拉起宿主，其它已装插件不受影响。
+ */
 export function setEnabled(pluginId: string, enabled: boolean): { ok: boolean } {
   /* 与 uninstall 同一条规则：id 形态不合法就绝不写进 state */
   if (!PLUGIN_ID_RE.test(pluginId)) return { ok: false }
   const state = readState()
   state.enabled[pluginId] = enabled
   writeState(state)
+  if (!enabled) {
+    stopPlugin(pluginId)
+    clearPluginUi(pluginId)
+    return { ok: true }
+  }
+  const plugin = listInstalled().find((p) => p.id === pluginId)
+  if (plugin && !plugin.error) void startOne(plugin, loadSeq)
   return { ok: true }
 }
 
@@ -554,14 +571,92 @@ export async function fetchPluginIndex(
         lastError = `${key} 返回 HTTP ${res.status}`
         continue
       }
-      const payload = (await res.json()) as { items?: PluginIndexItem[] }
-      const items = Array.isArray(payload?.items) ? payload.items : []
+      const payload = (await res.json()) as { items?: unknown }
+      const rawItems = Array.isArray(payload?.items) ? payload.items : []
+      /*
+       * 26B1V03：清单条目录入前统一归一（社区 PR 可能漏字段/写成 summary）。
+       * 下载直链只接受 https，sha256 必须是 64 位十六进制；不完整的条目不进商店，
+       * 避免用户点「安装」后才发现根本装不了。
+       */
+      const items: PluginIndexItem[] = []
+      for (const rawItem of rawItems) {
+        const item = normalizeIndexItem(rawItem)
+        if (item) items.push(item)
+      }
       return { ok: true, items, source: key }
     } catch (error) {
       lastError = `${key} 连不上：${(error as Error).message}`
     }
   }
   return { ok: false, items: [], error: lastError || '插件清单不可用' }
+}
+
+/**
+ * 归一插件清单条目：任何作者提的 PR 只要按规范填好字段就能在商店上架并可安装。
+ * 兼容 `summary` 作为 `description`、`permission` 单数字符串等旧写法；
+ * 必填 id/name/version/https 下载地址/64 位 sha256 任一不合格则丢弃。
+ */
+function normalizeIndexItem(raw: unknown): PluginIndexItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const item = raw as Record<string, unknown>
+  const id = typeof item.id === 'string' ? item.id.trim() : ''
+  const name = typeof item.name === 'string' ? item.name.trim() : ''
+  const version = typeof item.version === 'string' ? item.version.trim() : ''
+  const download = typeof item.download === 'string' ? item.download.trim() : ''
+  const sha256 = typeof item.sha256 === 'string' ? item.sha256.trim().toLowerCase() : ''
+  if (!PLUGIN_ID_RE.test(id)) return null
+  if (!name) return null
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return null
+  if (!/^https:\/\//i.test(download)) return null
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null
+  const permissionsRaw = Array.isArray(item.permissions)
+    ? item.permissions
+    : typeof item.permissions === 'string'
+      ? [item.permissions]
+      : []
+  const permissions = permissionsRaw.filter(
+    (p): p is PluginPermission => typeof p === 'string' && ALLOWED_PERMISSIONS.includes(p as PluginPermission)
+  )
+  const str = (v: unknown, max: number): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined
+  const strList = (v: unknown, maxItems: number, maxLen: number): string[] | undefined =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim().slice(0, maxLen)).slice(0, maxItems)
+      : undefined
+  const sizeNum = Number(item.size)
+  return {
+    id,
+    name: name.slice(0, 60),
+    version,
+    ...(str(item.author, 60) ? { author: str(item.author, 60) } : {}),
+    ...(str(item.description, 400) ?? str(item.summary, 400)
+      ? { description: str(item.description, 400) ?? str(item.summary, 400) }
+      : {}),
+    download,
+    sha256,
+    ...(Number.isFinite(sizeNum) && sizeNum > 0 ? { size: Math.round(sizeNum) } : {}),
+    ...(str(item.minAppVersion, 20) ? { minAppVersion: str(item.minAppVersion, 20) } : {}),
+    permissions,
+    ...(str(item.icon, 500) && /^https:\/\//i.test(str(item.icon, 500)!) ? { icon: str(item.icon, 500) } : {}),
+    ...(str(item.category, 24) ? { category: str(item.category, 24) } : {}),
+    ...(strList(item.tags, 8, 16) ? { tags: strList(item.tags, 8, 16) } : {}),
+    ...(strList(item.preview, 6, 500) ? { preview: strList(item.preview, 6, 500) } : {}),
+    ...(strList(item.requires, 8, 60) ? { requires: strList(item.requires, 8, 60) } : {}),
+    ...(strList(item.deps, 8, 64) ? { deps: strList(item.deps, 8, 64) } : {}),
+    ...(Array.isArray(item.versions)
+      ? {
+          versions: item.versions
+            .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object'))
+            .map((v) => ({
+              version: String(v.version ?? '').slice(0, 20),
+              ...(typeof v.date === 'string' ? { date: v.date.slice(0, 20) } : {}),
+              ...(typeof v.note === 'string' ? { note: v.note.slice(0, 200) } : {})
+            }))
+            .filter((v) => /^\d+\.\d+\.\d+$/.test(v.version))
+            .slice(0, 30)
+        }
+      : {})
+  }
 }
 
 /** 插件目录的哈希（调试用：确认装的是哪份包） */export function pluginDirHash(pluginId: string): string {
@@ -640,24 +735,38 @@ export function registerPluginIpc(): void {
       return { ok: false, error: '下载地址不合法' }
     }
     /*
-     * ★ 审计 P1：原来只要求 https，于是网页里任何地址都能让主进程下载并安装。
-     *   现在只放行自己的商店域名与 GitHub（插件清单的两个来源）。
+     * 下载地址来源（26B1V03）：
+     *   插件清单由官方 QX-PluginIndex 仓库维护（每个人都可以提 PR 上架自己的插件），
+     *   作者可以把 .qxplugin 放在任何 HTTPS 静态托管上。旧实现只放行 4 个固定域名，
+     *   导致社区作者自己域名的安装包全被判「不接受」，商店装不上。
+     *   现在的安全线改为：只接受 https + 禁止内网/本机地址 + 必须提供并校验 sha256
+     *   （见下方哈希校验），真正决定字节可信度的是清单里的摘要而不是域名。
      */
-    const host = (() => {
+    const parsedUrl = (() => {
       try {
-        return new URL(url).hostname.toLowerCase()
+        return new URL(url)
       } catch {
-        return ''
+        return null
       }
     })()
-    const ALLOWED_HOSTS = [
-      'xn--6rso4u4lc86ad09c.top',
-      'github.com',
-      'objects.githubusercontent.com',
-      'raw.githubusercontent.com'
-    ]
-    if (!ALLOWED_HOSTS.includes(host)) {
-      return { ok: false, error: `不接受来自 ${host || '未知地址'} 的安装包` }
+    if (!parsedUrl || parsedUrl.protocol !== 'https:') return { ok: false, error: '下载地址不合法' }
+    if (parsedUrl.username || parsedUrl.password) {
+      return { ok: false, error: '下载地址不能带用户名或密码' }
+    }
+    const host = parsedUrl.hostname.toLowerCase()
+    const isPrivateHost =
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    if (isPrivateHost) {
+      return { ok: false, error: `不接受来自内网地址 ${host} 的安装包` }
     }
     try {
       /* 下载给 20 秒超时：源站被墙时快速失败，界面不会一直卡在「安装中」 */
@@ -719,8 +828,20 @@ export function registerPluginIpc(): void {
     return pluginsRoot()
   })
 
-  ipcMain.handle('plugin:set-document', (_e, path: unknown, text: unknown) => {
-    setCurrentDocument(typeof path === 'string' ? path : '', typeof text === 'string' ? text : '')
-    return true
-  })
+  ipcMain.handle(
+    'plugin:set-document',
+    (_e, path: unknown, text: unknown, page: unknown, pageCount: unknown) => {
+      setCurrentDocument(
+        typeof path === 'string' ? path : '',
+        typeof text === 'string' ? text : '',
+        typeof page === 'number' ? page : 1,
+        typeof pageCount === 'number' ? pageCount : 0
+      )
+      return true
+    }
+  )
+
+  /* 26B1V03：渲染层首屏挂载时补取当前插件界面（组件/配色），之后靠广播增量刷新 */
+  ipcMain.handle('plugin:get-widgets', () => listPluginWidgets())
+  ipcMain.handle('plugin:get-styles', () => listPluginStyles())
 }

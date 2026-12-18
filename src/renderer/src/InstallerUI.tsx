@@ -213,7 +213,7 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
             <p className="qx-head__meta">
               版本 <span data-installer-version="1">{version}</span>
               <span className="qx-dot">·</span>
-              发布者 <span data-installer-publisher="1">{publisher}</span>
+              发行商 <span data-installer-publisher="1">{publisher}</span>
             </p>
           </div>
         </div>
@@ -461,6 +461,13 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
                 ? '程序文件已移除，用户配置已保留；重新安装后会沿用原来的设置与主题。'
                 : '程序文件与用户配置已清空；重新安装后会重新显示首次设置页和操作提示。'}
             </p>
+            {warnings.length > 0 ? (
+              <div className="qx-notice qx-notice--warn" data-installer-warnings="1">
+                {warnings.map((w) => (
+                  <div key={w}>{w}</div>
+                ))}
+              </div>
+            ) : null}
             <p className="qx-note">程序目录会在窗口关闭后自动删除。</p>
             <div className="qx-actions qx-actions--center">
               <button
@@ -475,7 +482,7 @@ export function InstallerUI({ mode }: { mode: 'installer' | 'uninstall' }): JSX.
           </section>
         ) : null}
 
-        <p className="qx-foot">秋夕月拾旧 · 安装过程不会修改你的 PDF 文件</p>
+        <p className="qx-foot">秋夕月拾旧 · {uninstall ? '卸载过程不会修改你的 PDF 文件' : '安装过程不会修改你的 PDF 文件'}</p>
       </main>
     </div>
   )

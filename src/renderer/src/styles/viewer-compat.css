@@ -37,16 +37,15 @@
 }
 
 .titlebar__logo {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 24px;
   height: 24px;
+  flex: 0 0 auto;
   border-radius: var(--radius-sm);
-  background: rgb(var(--accent));
-  color: rgb(var(--accent-fg));
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
+  object-fit: contain;
+  /* 图标本身带完整底形，不再叠加主题色方块 */
+  background: transparent;
+  -webkit-user-drag: none;
 }
 
 .titlebar__name {

@@ -20,7 +20,34 @@ export type PluginPermission =
   | 'files.write'
   | 'network'
   | 'ui.dialog'
+  /** 26B1V03：悬浮小组件（右下角时钟这类） */
+  | 'ui.widget'
+  /** 26B1V03：覆盖界面配色变量 */
+  | 'ui.style'
   | 'settings.write'
+
+/** 悬浮小组件可停靠的四个角落 */
+export type PluginWidgetSlot = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+
+/** 插件通过 api.ui.addWidget 创建的悬浮小组件（主进程 ↔ 渲染层共享形状） */
+export interface PluginWidgetInfo {
+  pluginId: string
+  id: string
+  slot: PluginWidgetSlot
+  title?: string
+  text?: string
+  subtext?: string
+  /** 可选强调色（`R G B` 三元组） */
+  accent?: string
+  /** 同一角落内的排序（小号靠前） */
+  order?: number
+}
+
+/** 插件通过 api.ui.setStyle 覆盖的界面颜色（RGB 三元组） */
+export interface PluginStyleOverride {
+  pluginId: string
+  style: Record<string, string>
+}
 
 /**
  * 启动一个插件宿主时下发的静态信息。
@@ -61,7 +88,14 @@ export interface ApiResultMessage {
   error?: string
 }
 
-export type HostInbound = ActivateMessage | CommandMessage | ApiResultMessage
+/** 主进程 → 子进程：推送文档/页面变化事件（api.events.on） */
+export interface EventMessage {
+  type: 'event'
+  name: string
+  data: unknown
+}
+
+export type HostInbound = ActivateMessage | CommandMessage | ApiResultMessage | EventMessage
 
 /** 子进程 → 主进程：插件调用了 api.xxx，请求主进程代劳 */
 export interface ApiCallMessage {

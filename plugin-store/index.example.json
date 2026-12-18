@@ -1,55 +1,27 @@
 {
-  "schemaVersion": 1,
-  "updatedAt": "2026-10-26T04:00:00Z",
-  "count": 3,
+  "schemaVersion": 2,
+  "updatedAt": "2026-12-18T02:14:49Z",
+  "generator": "秋夕-PDF阅读器 插件商店",
   "items": [
     {
-      "id": "theme-qingyue",
-      "kind": "theme",
-      "name": "清月",
+      "id": "clock-widget",
+      "name": "右下角时钟",
       "version": "1.0.0",
       "author": "秋夕月拾旧",
-      "summary": "纸感浅色 + 靛蓝强调色，白天与投影都稳。",
-      "homepage": "https://github.com/QiuXiYueShiJiu/QX-PDFreader",
-      "download": "https://github.com/QiuXiYueShiJiu/QX-PDFreader/releases/download/themes/theme-qingyue-1.0.0.zip",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "size": 1,
-      "tags": ["浅色", "纸感"],
-      "minAppVersion": "1.0.9.0",
-      "license": "PolyForm-Noncommercial-1.0.0",
-      "theme": { "theme": "paper", "themeLayout": "normal" }
-    },
-    {
-      "id": "theme-yuebai",
-      "kind": "theme",
-      "name": "月白",
-      "version": "1.0.0",
-      "author": "秋夕月拾旧",
-      "summary": "冷白界面 + 青灰强调色，适合长时间批注。",
-      "homepage": "https://github.com/QiuXiYueShiJiu/QX-PDFreader",
-      "download": "https://github.com/QiuXiYueShiJiu/QX-PDFreader/releases/download/themes/theme-yuebai-1.0.0.zip",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "size": 1,
-      "tags": ["冷白", "护眼"],
-      "minAppVersion": "1.0.9.0",
-      "license": "PolyForm-Noncommercial-1.0.0",
-      "theme": { "theme": "glow", "themeLayout": "normal" }
-    },
-    {
-      "id": "theme-yefeng",
-      "kind": "theme",
-      "name": "夜风",
-      "version": "1.0.0",
-      "author": "秋夕月拾旧",
-      "summary": "深蓝夜色 + 青色高光，关灯上课不刺眼。",
-      "homepage": "https://github.com/QiuXiYueShiJiu/QX-PDFreader",
-      "download": "https://github.com/QiuXiYueShiJiu/QX-PDFreader/releases/download/themes/theme-yefeng-1.0.0.zip",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "size": 1,
-      "tags": ["深色", "夜间"],
-      "minAppVersion": "1.0.9.0",
-      "license": "PolyForm-Noncommercial-1.0.0",
-      "theme": { "theme": "midnight", "themeLayout": "normal" }
+      "description": "在屏幕右下角显示当前时间与日期；也是「悬浮小组件」接口的示例插件。",
+      "category": "示例",
+      "tags": [
+        "时钟",
+        "示例",
+        "小组件"
+      ],
+      "minAppVersion": "26B1V03",
+      "permissions": [
+        "ui.widget"
+      ],
+      "download": "https://github.com/QiuXiYueShiJiu/QX-PluginIndex/releases/download/v1.1.0/clock-widget-1.0.0.qxplugin",
+      "sha256": "4734fd7a13658532aa168991aa35ff4db178965c63ca3d5d40d8bc4ebb929e09",
+      "size": 1555
     }
   ]
 }

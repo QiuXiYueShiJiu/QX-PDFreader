@@ -41,6 +41,7 @@ import { FeatureTour } from './components/FeatureTour'
 import { DisclaimerToast } from './components/DisclaimerToast'
 import { MarketPanel } from './components/MarketPanel'
 import { PluginStore } from './components/PluginStore'
+import { PluginOverlay } from './components/PluginOverlay'
 import { ComparePane } from './components/ComparePane'
 import { ImageToolsPanel } from './components/ImageToolsPanel'
 import { useDropZone } from './hooks/useDropZone'
@@ -55,6 +56,8 @@ export default function App(): JSX.Element {
   const settings = useViewer((s) => s.settings)
   const filePath = useViewer((s) => s.filePath)
   const fileName = useViewer((s) => s.fileName)
+  const page = useViewer((s) => s.page)
+  const pageCount = useViewer((s) => s.pageCount)
   const showSidebar = useViewer((s) => s.showSidebar)
 const closeActiveTab = useViewer((s) => s.closeActiveTab)
   const showSettings = useViewer((s) => s.showSettings)
@@ -216,6 +219,40 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
 
   /* ---------- 文档加载 ---------- */
   const { doc, error: docError, needPassword, wrongPassword, submitPassword } = useDocument(filePath)
+
+  /*
+   * 26B1V03：把当前文档/当前页文本真正推给插件宿主（api.document / api.events）。
+   * 旧实现渲染层从未调用 plugins.setDocument，插件的 document.getText() 永远拿到空串。
+   * 依赖 doc / 页码 / 总页数：翻页或换文档时重新提取当前页文本。
+   */
+  useEffect(() => {
+    const api = window.pdfApp?.plugins
+    if (!api) return
+    let alive = true
+    const path = filePath || ''
+    if (!doc) {
+      void api.setDocument(path, '', page, pageCount)
+      return
+    }
+    void (async () => {
+      try {
+        const pdfPage = await doc.getPage(page)
+        const content = await pdfPage.getTextContent()
+        if (!alive) return
+        const text = content.items
+          .map((item) => ('str' in item && typeof item.str === 'string' ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        void api.setDocument(path, text, page, pageCount)
+      } catch {
+        if (alive) void api.setDocument(path, '', page, pageCount)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [doc, filePath, page, pageCount])
 
   /*
    * 密码框的「取消」要做两件事：关掉这个打不开的标签页，并且立刻把框收起来。
@@ -707,6 +744,8 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
       <MarketPanel />
       {/* 插件商店：右栏入口打开，与主题商店（设置→外观）分家 */}
       <PluginStore />
+      {/* 插件界面层：四角悬浮小组件（26B1V03，如右下角时钟） */}
+      <PluginOverlay />
 
       {/*
         图片工具（编辑 / 调色 / 滤镜 / 格式转换 / 批量压缩）。

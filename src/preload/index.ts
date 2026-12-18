@@ -621,8 +621,29 @@ const api = {
       invoke<{ ok: boolean }>('plugin:set-enabled', pluginId, enabled),
     /** 打开插件目录，方便用户手动放包 */
     openFolder: () => invoke<string>('plugin:open-folder'),
-    /** 渲染层把当前页文本推给宿主，插件通过 api.document 读 */
-    setDocument: (path: string, text: string) => invoke<boolean>('plugin:set-document', path, text),
+    /** 渲染层把当前页文本 / 页码推给宿主，插件通过 api.document 读 */
+    setDocument: (path: string, text: string, page?: number, pageCount?: number) =>
+      invoke<boolean>('plugin:set-document', path, text, page, pageCount),
+    /** 插件界面层（26B1V03）：悬浮小组件当前快照 + 变更广播 */
+    getWidgets: () => invoke<unknown[]>('plugin:get-widgets'),
+    onWidgets: (cb: (widgets: unknown[]) => void) => {
+      const handler = (_e: unknown, widgets: unknown[]): void => cb(widgets)
+      ipcRenderer.on('plugin:widgets', handler)
+      return () => ipcRenderer.removeListener('plugin:widgets', handler)
+    },
+    /** 插件覆盖的界面配色当前快照 + 变更广播 */
+    getStyles: () => invoke<unknown[]>('plugin:get-styles'),
+    onStyles: (cb: (styles: unknown[]) => void) => {
+      const handler = (_e: unknown, styles: unknown[]): void => cb(styles)
+      ipcRenderer.on('plugin:styles', handler)
+      return () => ipcRenderer.removeListener('plugin:styles', handler)
+    },
+    /** 插件调用 settings.set 后主进程下发的设置补丁 */
+    onSettingsPatch: (cb: (patch: Record<string, unknown>) => void) => {
+      const handler = (_e: unknown, patch: Record<string, unknown>): void => cb(patch)
+      ipcRenderer.on('plugin:settings-patch', handler)
+      return () => ipcRenderer.removeListener('plugin:settings-patch', handler)
+    },
     /** 安装完成后主进程会主动推一次新列表 */
     onChanged: (cb: (list: unknown[]) => void) => {
       const handler = (_e: unknown, list: unknown[]): void => cb(list)

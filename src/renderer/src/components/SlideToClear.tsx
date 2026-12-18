@@ -17,15 +17,26 @@
  *   · 用 Pointer Events 而不是鼠标事件 —— 一体机是触摸屏，
  *     必须同时支持手指、触屏笔与鼠标
  *   · setPointerCapture 让手指滑出轨道也继续跟踪，不会中途断掉
- *   · 进度用 0~1 表示，拖动时实时回显文字，让用户知道要拖多远
+ *   · 拖动状态与进度同时写进 ref：pointermove/up 永远读到最新值，
+ *     不依赖 React 状态异步刷新（触屏上 move 事件密集时尤其重要）
+ *   · 触屏关键修复：base.css 的 `[role='button'] { touch-action: manipulation }`
+ *     会覆盖本组件的 `touch-action: none`，浏览器把拖动当成页面手势，
+ *     立刻发 pointercancel，表现为「圆钮拖不动」。见 slideclear.css 里
+ *     用更高优先级选择器锁定 `touch-action: none`
  */
 
 import { useCallback, useRef, useState } from 'react'
 import { ChevronsRight, Trash2 } from 'lucide-react'
 
+/** 松手触发清屏的阈值：拖到 ≥92% 即算「拖到底」，留出手指够不到最右端的余量 */
+const CONFIRM_THRESHOLD = 0.92
+
+/** 轨道左右内边距（与 slideclear.css 的 padding: 0 4px / 1px 边框对应） */
+const TRACK_PAD = 4
+
 /**
  * 弹簧式滑动清屏控件。
- * 指针模式：按住圆钮拖到接近末端（≥92%）松手触发 onConfirm，否则回弹。
+ * 指针模式：按住圆钮（或轨道任意处）拖到接近末端（≥92%）松手触发 onConfirm，否则回弹。
  * 键盘模式：Enter/→ 每次推进 25%，推进到 100% 触发；Esc/← 回退到 0。
  */
 export function SlideToClear({
@@ -39,35 +50,82 @@ export function SlideToClear({
   disabled?: boolean
 }): JSX.Element {
   const trackRef = useRef<HTMLDivElement>(null)
-  const [progress, setProgress] = useState(0)
+  const knobRef = useRef<HTMLSpanElement>(null)
+  /** 是否正在拖动（同步镜像；状态只负责驱动样式） */
+  const draggingRef = useRef(false)
+  /** 当前进度 0~1（同步镜像，松手判定用） */
+  const progressRef = useRef(0)
+  /** 当前捕获的 pointerId（用于释放捕获） */
+  const pointerRef = useRef<number | null>(null)
+  const [progress, setProgressState] = useState(0)
   const [dragging, setDragging] = useState(false)
+
+  /** 同时更新 ref 与渲染状态 */
+  const applyProgress = useCallback((next: number) => {
+    const clamped = Math.min(1, Math.max(0, next))
+    progressRef.current = clamped
+    setProgressState(clamped)
+  }, [])
 
   /** 松手后回弹：清空进度，CSS 过渡负责动画 */
   const release = useCallback(() => {
+    draggingRef.current = false
+    pointerRef.current = null
     setDragging(false)
-    setProgress(0)
+    applyProgress(0)
+  }, [applyProgress])
+
+  /** 把指针的 clientX 换算成 0~1 进度（扣掉左右内边距与圆钮宽度） */
+  const progressFromClientX = useCallback((clientX: number): number => {
+    const track = trackRef.current
+    if (!track) return 0
+    const rect = track.getBoundingClientRect()
+    const knobWidth = knobRef.current?.offsetWidth ?? 32
+    // 圆钮可移动行程 = 轨道宽 - 左右内边距 - 圆钮宽
+    const travel = Math.max(1, rect.width - TRACK_PAD * 2 - knobWidth)
+    const x = clientX - rect.left - TRACK_PAD - knobWidth / 2
+    return Math.min(1, Math.max(0, x / travel))
   }, [])
 
-  /** 指针按下：捕获指针并进入拖动状态。 */
+  /** 指针按下：捕获指针、进入拖动状态，并立刻跟到按下的位置。 */
   const handleDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (disabled) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
     e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
+    e.stopPropagation()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* 某些旧版触控驱动不支持捕获时仍可依赖事件冒泡移动 */
+    }
+    pointerRef.current = e.pointerId
+    draggingRef.current = true
     setDragging(true)
+    applyProgress(progressFromClientX(e.clientX))
   }
 
-  /** 指针移动：按轨道宽度把指针位置换算成 0~1 进度。 */
+  /** 指针移动：按指针位置实时更新进度。 */
   const handleMove = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (!dragging || disabled) return
-    const track = trackRef.current
-    if (!track) return
+    if (!draggingRef.current || disabled) return
+    if (pointerRef.current !== null && e.pointerId !== pointerRef.current) return
+    e.preventDefault()
+    applyProgress(progressFromClientX(e.clientX))
+  }
 
-    const rect = track.getBoundingClientRect()
-    // 圆钮直径按轨道高度算，可拖动的行程要扣掉它
-    const knob = rect.height
-    const travel = Math.max(1, rect.width - knob)
-    const x = e.clientX - rect.left - knob / 2
-    setProgress(Math.min(1, Math.max(0, x / travel)))
+  /** 指针松开：进度达标则确认清屏，无论如何都回弹归零。 */
+  const handleUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!draggingRef.current) return
+    const current = progressRef.current
+    const pointerId = pointerRef.current
+    try {
+      if (pointerId !== null && e.currentTarget.hasPointerCapture(pointerId)) {
+        e.currentTarget.releasePointerCapture(pointerId)
+      }
+    } catch {
+      /* 已经自动释放 */
+    }
+    release()
+    if (current >= CONFIRM_THRESHOLD) onConfirm()
   }
 
   /*
@@ -81,38 +139,25 @@ export function SlideToClear({
     if (disabled) return
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      const next = Math.min(1, Math.round((progress + 0.25) * 100) / 100)
-      setProgress(next)
+      const next = Math.min(1, Math.round((progressRef.current + 0.25) * 100) / 100)
+      applyProgress(next)
       if (next >= 1) {
         onConfirm()
         /* 确认后回弹，避免轨道停在全满状态 */
-        window.setTimeout(() => setProgress(0), 240)
+        window.setTimeout(() => applyProgress(0), 240)
       }
       return
     }
     if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
       e.preventDefault()
-      setProgress(0)
+      applyProgress(0)
     }
-  }
-
-  /** 指针松开：进度达标则确认清屏，无论如何都回弹归零。 */
-  const handleUp = (): void => {
-    if (!dragging) return
-
-    /*
-     * 阈值 0.92 而不是 1.0：
-     *   要求严格拖到最右端很难，手指稍微差一点就白拖一次，体验很差。
-     *   留一点余量，同时仍然需要「几乎拖到底」才算确认，不会误触。
-     */
-    if (progress >= 0.92) {
-      onConfirm()
-    }
-    release()
   }
 
   /* 拖动到 80% 以上时给一个「快到了」的视觉提示 */
   const nearEnd = progress >= 0.8
+  /* 圆钮宽度参与 left 计算：宽松的触屏档圆钮是 40px，桌面是 32px */
+  const knobWidth = knobRef.current?.offsetWidth ?? 32
 
   return (
     <div
@@ -124,6 +169,9 @@ export function SlideToClear({
       onPointerMove={handleMove}
       onPointerUp={handleUp}
       onPointerCancel={release}
+      onLostPointerCapture={() => {
+        if (draggingRef.current) release()
+      }}
       onKeyDown={handleKeyDown}
       role="button"
       tabIndex={disabled ? -1 : 0}
@@ -150,7 +198,13 @@ export function SlideToClear({
         )}
       </span>
 
-      <span className="slideclear__knob" style={{ left: `calc(${progress * 100}% - ${progress * 34}px)` }}>
+      <span
+        ref={knobRef}
+        className="slideclear__knob"
+        style={{
+          left: `calc(${(progress * 100).toFixed(2)}% - ${(progress * (knobWidth + TRACK_PAD * 2)).toFixed(2)}px + ${TRACK_PAD}px)`
+        }}
+      >
         <Trash2 size={14} aria-hidden="true" />
       </span>
     </div>

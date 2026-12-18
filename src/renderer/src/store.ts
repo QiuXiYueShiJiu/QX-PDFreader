@@ -1297,7 +1297,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
         return
       }
       await get().loadPlugins()
-      set({ pluginBusy: false, pluginNote: '插件已安装，重启应用后生效。' })
+      set({ pluginBusy: false, pluginNote: '插件已安装并启用。' })
     } catch (error) {
       set({ pluginBusy: false, pluginNote: `安装失败：${(error as Error).message}` })
     }
@@ -1310,7 +1310,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
       await get().loadPlugins()
       set({
         pluginBusy: false,
-        pluginNote: result.ok ? '插件已卸载，重启应用后彻底生效。' : result.error ?? '卸载失败'
+        pluginNote: result.ok ? '插件已卸载，命令与界面组件已移除。' : result.error ?? '卸载失败'
       })
     } catch (error) {
       set({ pluginBusy: false, pluginNote: `卸载失败：${(error as Error).message}` })
@@ -1321,7 +1321,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
     try {
       await window.pdfApp.plugins.setEnabled(pluginId, enabled)
       await get().loadPlugins()
-      set({ pluginNote: enabled ? '已启用，重启应用后生效。' : '已停用，重启应用后生效。' })
+      set({ pluginNote: enabled ? '已启用。' : '已停用，命令与界面组件已移除。' })
     } catch (error) {
       set({ pluginNote: `操作失败：${(error as Error).message}` })
     }
@@ -1378,7 +1378,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
       set({
         pluginInstalling: '',
         pluginNote: result.ok
-          ? `${result.verified ? '已校验' : '未校验来源'}安装完成：${item.name}，重启应用后生效。`
+          ? `${result.verified ? '已通过 SHA-256 校验' : '未校验来源'}并启用：${item.name}`
           : result.error ?? '安装失败'
       })
     } catch (error) {

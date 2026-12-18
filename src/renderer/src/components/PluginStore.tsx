@@ -25,6 +25,8 @@ const PERMISSION_LABEL: Record<string, string> = {
   'files.write': '保存文件',
   network: '联网',
   'ui.dialog': '弹出提示框',
+  'ui.widget': '悬浮小组件',
+  'ui.style': '修改界面配色',
   'settings.write': '修改设置'
 }
 
@@ -312,6 +314,8 @@ export function PluginStore(): JSX.Element | null {
               {visible.map((item) => {
                 const has = installedIds.has(item.id)
                 const update = hasUpdate(item.id, item.version)
+                /* 任何作者的包都必须带合法 https 直链与 sha256 才允许点安装（主进程同样校验） */
+                const ready = /^https:\/\//i.test(item.download ?? '') && /^[0-9a-f]{64}$/i.test(item.sha256 ?? '')
                 return (
                   <article className="plugin-store__item" key={item.id} data-plugin-shop-item={item.id}>
                     <div className="plugin-store__item-head">
@@ -343,11 +347,20 @@ export function PluginStore(): JSX.Element | null {
                         type="button"
                         className="plugin-store__install"
                         data-tb-id={`plugin-install-${item.id}`}
-                        disabled={installing === item.id}
+                        disabled={installing === item.id || !ready}
+                        title={ready ? undefined : '清单条目缺少有效的 https 下载地址或 sha256 校验值，无法安装'}
                         onClick={() => void installFromShop(item)}
                       >
                         <Download size={14} />{' '}
-                        {installing === item.id ? '安装中…' : update ? '更新' : has ? '重新安装' : '安装'}
+                        {installing === item.id
+                          ? '安装中…'
+                          : !ready
+                            ? '缺少校验值'
+                            : update
+                              ? '更新'
+                              : has
+                                ? '重新安装'
+                                : '安装'}
                       </button>
                     </div>
                   </article>
@@ -464,7 +477,11 @@ export function PluginStore(): JSX.Element | null {
               type="button"
               className="plugin-store__install"
               data-tb-id={`plugin-detail-install-${detail.id}`}
-              disabled={installing === detail.id}
+              disabled={
+                installing === detail.id ||
+                !/^https:\/\//i.test(detail.download ?? '') ||
+                !/^[0-9a-f]{64}$/i.test(detail.sha256 ?? '')
+              }
               onClick={() => void installFromShop(detail)}
             >
               <Download size={14} />{' '}

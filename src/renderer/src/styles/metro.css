@@ -39,12 +39,10 @@ html[data-theme='metro'] .titlebar__subtitle {
   opacity: 0.78;
 }
 
-/* 品牌块反过来：白底 + 强调色文字（Windows 开始菜单的磁贴感） */
+/* Metro 标题栏是整条强调色底：真实应用图标直接显示，不再套白底色块 */
 html[data-theme='metro'] .titlebar__logo {
-  background: rgb(var(--accent-fg));
-  color: rgb(var(--accent));
-  border-radius: 0;
-  letter-spacing: 0;
+  background: transparent;
+  border-radius: 4px;
 }
 
 /* 窗口按钮：白色图标，悬停加一层白色蒙版；关闭仍是红底 */

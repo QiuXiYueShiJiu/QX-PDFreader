@@ -44,6 +44,8 @@ import './styles/drawbar.css'
 /* 底部悬浮画笔条（画笔 / 橡皮 / 调色盘 / 粗细 / 清屏） */
 import './styles/dock.css'
 import './styles/plugin-store.css'
+/* 插件界面层：四角悬浮小组件（26B1V03） */
+import './styles/plugin-overlay.css'
 import './styles/compare.css'
 import './styles/tabs.css'
 import './styles/slideclear.css'

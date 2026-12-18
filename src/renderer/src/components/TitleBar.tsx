@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from 'react'
 import { Minus, Square, X, Copy } from 'lucide-react'
+import { APP_ICON_DATA_URL } from '../assets/app-icon'
 
 /**
  * 自绘窗口标题栏：品牌图标/名称/可选副标题 + 最小化/最大化/关闭按钮。
@@ -38,9 +39,16 @@ export function TitleBar({ subtitle, dirty }: { subtitle?: string; dirty?: boole
   return (
     <header className="titlebar">
       <div className="titlebar__brand">
-        <span className="titlebar__logo" aria-hidden="true">
-          PDF
-        </span>
+        {/* 26B1V03：左上角改用应用真实图标（与 exe/安装包同一份 build/icon.png），不再画「PDF」占位块 */}
+        <img
+          className="titlebar__logo"
+          src={APP_ICON_DATA_URL}
+          alt=""
+          width={24}
+          height={24}
+          draggable={false}
+          aria-hidden="true"
+        />
         <span className="titlebar__name">秋夕-PDF阅读器</span>
         {subtitle ? (
           <span className="titlebar__subtitle" data-title-dirty={dirty ? '1' : '0'}>

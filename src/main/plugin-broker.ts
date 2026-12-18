@@ -28,6 +28,7 @@ import { PDFDocument } from '@cantoo/pdf-lib'
 import { crashLog } from './crash-log'
 import { openPdfFromPlugin } from './plugin-host-io'
 import { cjkFont } from './pdf-advanced'
+import { getSettings, patchSettings } from './settings'
 import type {
   ApiCallMessage,
   CommandRegisteredMessage,
@@ -35,7 +36,10 @@ import type {
   HostInbound,
   HostOutbound,
   PluginHostSpec,
-  PluginPermission
+  PluginPermission,
+  PluginStyleOverride,
+  PluginWidgetInfo,
+  PluginWidgetSlot
 } from './plugin-protocol'
 
 /* ------------------------------------------------------------------ */
@@ -79,6 +83,7 @@ const BASE_ALLOWED_HOSTS = [
 const REQUIRED_PERMISSIONS: Record<string, PluginPermission | null> = {
   'document.getPath': 'document.read',
   'document.getText': 'document.read',
+  'document.getInfo': 'document.read',
   'files.read': 'document.read',
   /* 二进制读取：Word/zip 这类文件按 utf8 读会废掉，必须拿原始字节 */
   'files.readBytes': 'document.read',
@@ -91,12 +96,19 @@ const REQUIRED_PERMISSIONS: Record<string, PluginPermission | null> = {
   'ui.notify': 'ui.dialog',
   'ui.confirm': 'ui.dialog',
   'ui.toast': 'ui.dialog',
+  'ui.widget.add': 'ui.widget',
+  'ui.widget.update': 'ui.widget',
+  'ui.widget.remove': 'ui.widget',
+  'ui.widget.clear': 'ui.widget',
+  'ui.style.set': 'ui.style',
+  'ui.style.reset': 'ui.style',
   'settings.get': 'settings.write',
   'settings.set': 'settings.write',
   'storage.get': null,
   'storage.set': null,
   'storage.delete': null,
-  'storage.keys': null
+  'storage.keys': null,
+  'app.getVersion': null
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/
@@ -144,11 +156,142 @@ const commandIndex = new Map<string, { id: string; label: string; pluginId: stri
 let nextRunId = 1
 
 /** 当前打开的文档（由渲染层推上来，插件只能通过 api.document 读） */
-let currentDocument: { path: string; text: string } = { path: '', text: '' }
+let currentDocument: { path: string; text: string; page: number; pageCount: number } = {
+  path: '',
+  text: '',
+  page: 1,
+  pageCount: 0
+}
 
-/** 更新插件可读取的当前文档缓存（路径 + 提取后的纯文本）。 */
-export function setCurrentDocument(path: string, text: string): void {
-  currentDocument = { path, text }
+/** 把事件推给声明了 document.read 的已就绪宿主（api.events.on）。 */
+function broadcastDocumentEvent(name: string, data: unknown): void {
+  for (const handle of hosts.values()) {
+    if (handle.stopping || !handle.ready) continue
+    if (!handle.spec.permissions.includes('document.read')) continue
+    postToHost(handle, { type: 'event', name, data })
+  }
+}
+
+/**
+ * 更新插件可读取的当前文档缓存（路径 + 当前页纯文本 + 页码/总页数）。
+ * 路径或页码变化时向订阅了 api.events 的插件推送事件（text 每次更新不重复推送）。
+ */
+export function setCurrentDocument(
+  path: string,
+  text: string,
+  page = 1,
+  pageCount = 0
+): void {
+  const prev = currentDocument
+  const nextPage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1
+  const nextCount = Number.isFinite(pageCount) && pageCount >= 0 ? Math.floor(pageCount) : 0
+  currentDocument = { path, text, page: nextPage, pageCount: nextCount }
+  const pathChanged = prev.path !== path
+  if (pathChanged) {
+    const fileName = path.split(/[\\/]/).pop() ?? ''
+    broadcastDocumentEvent('document:change', {
+      path,
+      fileName,
+      page: nextPage,
+      pageCount: nextCount
+    })
+  }
+  if (pathChanged || prev.page !== nextPage || prev.pageCount !== nextCount) {
+    broadcastDocumentEvent('page:change', {
+      path,
+      page: nextPage,
+      pageCount: nextCount
+    })
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 插件界面层：悬浮小组件 + 配色覆盖（26B1V03）                          */
+/* ------------------------------------------------------------------ */
+
+/** pluginId → (widgetId → widget) */
+const pluginWidgets = new Map<string, Map<string, PluginWidgetInfo>>()
+/** pluginId → CSS 颜色变量覆盖（accent / bg / surface / text / muted / border / readerBg） */
+const pluginStyles = new Map<string, Record<string, string>>()
+
+const WIDGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/
+const WIDGET_SLOTS: PluginWidgetSlot[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+const STYLE_KEYS = ['accent', 'bg', 'surface', 'text', 'muted', 'border', 'readerBg'] as const
+
+/** 把颜色归一成 `R G B`（接受 #rgb / #rrggbb / `R G B`）；不合法返回 null */
+function normalizeTriple(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+  if (hex) {
+    const body = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1]
+    return [0, 2, 4].map((i) => parseInt(body.slice(i, i + 2), 16)).join(' ')
+  }
+  const parts = text.split(/\s+/)
+  if (parts.length !== 3) return null
+  const nums = parts.map((part) => Number(part))
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
+  return nums.join(' ')
+}
+
+/** 清理小组件文本字段：非字符串按空串，去掉控制字符并截断 */
+function widgetText(value: unknown, max: number): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') return undefined
+  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').slice(0, max)
+}
+
+/** 清掉某个插件的全部界面产物（停止 / 崩溃 / 卸载时调用）并通知窗口刷新。 */
+export function clearPluginUi(pluginId: string): void {
+  let changed = false
+  if (pluginWidgets.delete(pluginId)) {
+    changed = true
+    broadcastWidgets()
+  }
+  if (pluginStyles.delete(pluginId)) {
+    changed = true
+    broadcastStyles()
+  }
+  // 仅用于让静态分析知道 changed 被读取；逻辑本身不依赖它
+  void changed
+}
+
+/** 列出所有插件的悬浮小组件（按角落、order、插件 id 排序）。 */
+export function listPluginWidgets(): PluginWidgetInfo[] {
+  const out: PluginWidgetInfo[] = []
+  for (const map of pluginWidgets.values()) {
+    for (const widget of map.values()) out.push({ ...widget })
+  }
+  return out.sort((a, b) => {
+    const sa = WIDGET_SLOTS.indexOf(a.slot) - WIDGET_SLOTS.indexOf(b.slot)
+    if (sa !== 0) return sa
+    const oa = (a.order ?? 100) - (b.order ?? 100)
+    if (oa !== 0) return oa
+    return `${a.pluginId}:${a.id}`.localeCompare(`${b.pluginId}:${b.id}`)
+  })
+}
+
+/** 列出所有插件覆盖的界面配色。 */
+export function listPluginStyles(): PluginStyleOverride[] {
+  const out: PluginStyleOverride[] = []
+  for (const [pluginId, style] of pluginStyles) out.push({ pluginId, style: { ...style } })
+  return out
+}
+
+function broadcastWidgets(): void {
+  const widgets = listPluginWidgets()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    win.webContents.send('plugin:widgets', widgets)
+  }
+}
+
+function broadcastStyles(): void {
+  const styles = listPluginStyles()
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue
+    win.webContents.send('plugin:styles', styles)
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -272,6 +415,7 @@ export function stopPlugin(pluginId: string): void {
   for (const [fullId, entry] of commandIndex) {
     if (entry.pluginId === pluginId) commandIndex.delete(fullId)
   }
+  clearPluginUi(pluginId)
   settleActivation(handle, new Error('插件宿主已停止'))
   for (const [, run] of handle.pendingRuns) {
     run.reject(new Error('插件宿主已停止，命令被中断'))
@@ -327,6 +471,7 @@ function onHostExit(handle: HostHandle, exitCode: number): void {
   for (const [fullId, entry] of commandIndex) {
     if (entry.pluginId === handle.spec.id) commandIndex.delete(fullId)
   }
+  clearPluginUi(handle.spec.id)
   settleActivation(handle, new Error(`插件宿主进程异常退出（code ${exitCode}）`))
   for (const [, run] of handle.pendingRuns) {
     run.reject(new Error(`插件宿主进程异常退出（code ${exitCode}）`))
@@ -449,6 +594,15 @@ async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Pr
 
     case 'document.getText':
       return currentDocument.text
+
+    case 'document.getInfo':
+      return {
+        path: currentDocument.path,
+        fileName: currentDocument.path.split(/[\\/]/).pop() ?? '',
+        text: currentDocument.text,
+        page: currentDocument.page,
+        pageCount: currentDocument.pageCount
+      }
 
     case 'files.save': {
       const defaultName = typeof args[0] === 'string' ? args[0] : 'untitled.txt'
@@ -659,11 +813,199 @@ async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Pr
       return true
     }
 
-    case 'settings.get':
-      return {}
+    case 'ui.widget.add': {
+      const input = args[0]
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('ui.addWidget 需要对象参数')
+      }
+      const raw = input as Record<string, unknown>
+      const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+      if (!WIDGET_ID_RE.test(id)) {
+        throw new Error('小组件 id 需为 1–40 位字母/数字/._-')
+      }
+      let map = pluginWidgets.get(spec.id)
+      if (!map) {
+        map = new Map()
+        pluginWidgets.set(spec.id, map)
+      }
+      if (!map.has(id) && map.size >= 8) throw new Error('每个插件最多同时显示 8 个小组件')
+      const slot = WIDGET_SLOTS.includes(raw.slot as PluginWidgetSlot)
+        ? (raw.slot as PluginWidgetSlot)
+        : 'bottom-right'
+      const accentRaw = raw.accent === undefined || raw.accent === null || raw.accent === ''
+        ? undefined
+        : normalizeTriple(raw.accent)
+      if (raw.accent !== undefined && raw.accent !== null && raw.accent !== '' && !accentRaw) {
+        throw new Error('小组件 accent 颜色格式不合法')
+      }
+      const order = Number.isFinite(Number(raw.order)) ? Math.max(0, Math.min(999, Math.round(Number(raw.order)))) : undefined
+      const widget: PluginWidgetInfo = {
+        pluginId: spec.id,
+        id,
+        slot,
+        ...(widgetText(raw.title, 40) ? { title: widgetText(raw.title, 40) } : {}),
+        ...(widgetText(raw.text, 200) ? { text: widgetText(raw.text, 200) } : {}),
+        ...(widgetText(raw.subtext, 80) ? { subtext: widgetText(raw.subtext, 80) } : {}),
+        ...(accentRaw ? { accent: accentRaw } : {}),
+        ...(order !== undefined ? { order } : {})
+      }
+      map.set(id, widget)
+      broadcastWidgets()
+      return true
+    }
 
-    case 'settings.set':
-      throw new Error('修改设置需要在界面上显式确认，当前版本尚未开放写入')
+    case 'ui.widget.update': {
+      const id = typeof args[0] === 'string' ? args[0] : ''
+      const patchRaw = args[1]
+      if (!patchRaw || typeof patchRaw !== 'object' || Array.isArray(patchRaw)) {
+        throw new Error('ui.updateWidget 需要补丁对象')
+      }
+      const map = pluginWidgets.get(spec.id)
+      const existing = map?.get(id)
+      if (!map || !existing) throw new Error(`小组件 ${id} 不存在，请先 addWidget`)
+      const patch = patchRaw as Record<string, unknown>
+      const next: PluginWidgetInfo = { ...existing }
+      if (patch.slot !== undefined) {
+        if (!WIDGET_SLOTS.includes(patch.slot as PluginWidgetSlot)) throw new Error('小组件 slot 不合法')
+        next.slot = patch.slot as PluginWidgetSlot
+      }
+      if (patch.title !== undefined) {
+        const v = widgetText(patch.title, 40)
+        if (v) next.title = v
+        else delete next.title
+      }
+      if (patch.text !== undefined) {
+        const v = widgetText(patch.text, 200)
+        if (v) next.text = v
+        else delete next.text
+      }
+      if (patch.subtext !== undefined) {
+        const v = widgetText(patch.subtext, 80)
+        if (v) next.subtext = v
+        else delete next.subtext
+      }
+      if (patch.accent !== undefined) {
+        if (patch.accent === null || patch.accent === '') {
+          delete next.accent
+        } else {
+          const accent = normalizeTriple(patch.accent)
+          if (!accent) throw new Error('小组件 accent 颜色格式不合法')
+          next.accent = accent
+        }
+      }
+      if (patch.order !== undefined) {
+        if (patch.order === null) delete next.order
+        else if (Number.isFinite(Number(patch.order))) next.order = Math.max(0, Math.min(999, Math.round(Number(patch.order))))
+      }
+      map.set(id, next)
+      broadcastWidgets()
+      return true
+    }
+
+    case 'ui.widget.remove': {
+      const id = typeof args[0] === 'string' ? args[0] : ''
+      const map = pluginWidgets.get(spec.id)
+      if (!map || !map.delete(id)) return false
+      if (map.size === 0) pluginWidgets.delete(spec.id)
+      broadcastWidgets()
+      return true
+    }
+
+    case 'ui.widget.clear': {
+      if (pluginWidgets.delete(spec.id)) broadcastWidgets()
+      return true
+    }
+
+    case 'ui.style.set': {
+      const input = args[0]
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('ui.setStyle 需要对象参数（如 { accent: "#4c6ef5" }）')
+      }
+      const raw = input as Record<string, unknown>
+      const next = { ...(pluginStyles.get(spec.id) ?? {}) }
+      let touched = 0
+      for (const key of STYLE_KEYS) {
+        if (!(key in raw) || raw[key] === undefined) continue
+        if (raw[key] === null || raw[key] === '') {
+          delete next[key]
+          touched += 1
+          continue
+        }
+        const triple = normalizeTriple(raw[key])
+        if (!triple) throw new Error(`颜色 ${key} 格式不合法（用 #rrggbb 或 "R G B"）`)
+        next[key] = triple
+        touched += 1
+      }
+      if (touched === 0) throw new Error('ui.setStyle 没有可用的颜色键（accent / bg / surface / text / muted / border / readerBg）')
+      if (Object.keys(next).length > 0) pluginStyles.set(spec.id, next)
+      else pluginStyles.delete(spec.id)
+      broadcastStyles()
+      return true
+    }
+
+    case 'ui.style.reset': {
+      if (pluginStyles.delete(spec.id)) broadcastStyles()
+      return true
+    }
+
+    case 'settings.get': {
+      /*
+       * 26B1V03：真正返回界面常用设置（只读快照）。
+       * 旧实现返回空对象，插件完全拿不到当前主题/缩放。
+       */
+      const current = getSettings()
+      return {
+        theme: current.theme,
+        uiScale: current.uiScale,
+        accentColor: current.accentColor,
+        pageBackground: current.pageBackground,
+        performanceMode: current.performanceMode,
+        appVersion: app.getVersion()
+      }
+    }
+
+    case 'settings.set': {
+      /*
+       * 26B1V03：只开放三项安全的界面设置写入：
+       *   accentColor（#rrggbb 或空串恢复默认）、pageBackground（#rrggbb）、uiScale（0.8–1.6）。
+       * 其它设置（文件关联、主题包、插件启停等）仍必须由用户在界面里操作。
+       */
+      const input = args[0]
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new Error('settings.set 需要对象参数')
+      }
+      const raw = input as Record<string, unknown>
+      const patch: Record<string, unknown> = {}
+      if ('accentColor' in raw) {
+        if (typeof raw.accentColor !== 'string' || !/^$|^#[0-9a-f]{6}$/i.test(raw.accentColor.trim())) {
+          throw new Error('accentColor 只接受 #rrggbb 或空串')
+        }
+        patch.accentColor = raw.accentColor.trim()
+      }
+      if ('pageBackground' in raw) {
+        if (typeof raw.pageBackground !== 'string' || !/^#[0-9a-f]{6}$/i.test(raw.pageBackground.trim())) {
+          throw new Error('pageBackground 只接受 #rrggbb')
+        }
+        patch.pageBackground = raw.pageBackground.trim()
+      }
+      if ('uiScale' in raw) {
+        const n = Number(raw.uiScale)
+        if (!Number.isFinite(n) || n < 0.8 || n > 1.6) throw new Error('uiScale 范围是 0.8–1.6')
+        patch.uiScale = Math.round(n * 100) / 100
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new Error('settings.set 允许修改的键只有 accentColor / pageBackground / uiScale')
+      }
+      patchSettings(patch as never)
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win.isDestroyed()) continue
+        win.webContents.send('plugin:settings-patch', patch)
+      }
+      return true
+    }
+
+    case 'app.getVersion':
+      return app.getVersion()
 
     case 'storage.get':
       return readStorage(spec.id)[storageKey(args[0])]

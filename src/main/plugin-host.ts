@@ -30,6 +30,7 @@ import vm from 'node:vm'
 import type {
   ApiResultMessage,
   CommandMessage,
+  EventMessage,
   HostInbound,
   HostOutbound,
   PluginHostSpec
@@ -100,6 +101,8 @@ function callApi(fn: string, args: unknown[]): Promise<unknown> {
 let spec: PluginHostSpec | null = null
 let activated = false
 const commandHandlers = new Map<string, () => unknown>()
+/** api.events.on 注册的事件监听：事件名 → 回调集合 */
+const eventHandlers = new Map<string, Set<(data: unknown) => void>>()
 
 /** 为插件构造 api 代理对象：每个方法都转为向主进程发 api 请求（能力校验在主进程）。 */
 function buildApi(current: PluginHostSpec): Record<string, unknown> {
@@ -113,7 +116,31 @@ function buildApi(current: PluginHostSpec): Record<string, unknown> {
     },
     document: {
       getPath: () => callApi('document.getPath', []),
-      getText: () => callApi('document.getText', [])
+      getText: () => callApi('document.getText', []),
+      /** 一次拿全：路径 / 当前页文本 / 页码 / 总页数 */
+      getInfo: () => callApi('document.getInfo', [])
+    },
+    events: {
+      /**
+       * 订阅宿主事件（目前有 document:change、page:change）。
+       * 返回取消订阅函数；事件只推给声明了 document.read 的插件。
+       */
+      on(name: string, handler: (data: unknown) => void): () => void {
+        if (typeof name !== 'string' || !name) throw new Error('events.on 需要事件名')
+        if (typeof handler !== 'function') throw new Error('events.on 需要回调函数')
+        let set = eventHandlers.get(name)
+        if (!set) {
+          set = new Set()
+          eventHandlers.set(name, set)
+        }
+        set.add(handler)
+        return () => {
+          set?.delete(handler)
+        }
+      }
+    },
+    app: {
+      getVersion: () => callApi('app.getVersion', [])
     },
     files: {
       /** 文本读取/保存：路径由用户在对话框里选 */
@@ -138,7 +165,19 @@ function buildApi(current: PluginHostSpec): Record<string, unknown> {
       notify: (message: string) => callApi('ui.notify', [message]),
       confirm: (message: string) => callApi('ui.confirm', [message]),
       /** 渲染层轻提示；主进程负责广播到窗口 */
-      toast: (message: string, kind?: string) => callApi('ui.toast', [message, kind])
+      toast: (message: string, kind?: string) => callApi('ui.toast', [message, kind]),
+      /**
+       * 悬浮小组件（需要 ui.widget 权限）。
+       * add({ id, slot, title?, text?, subtext?, accent?, order? }) → update(id, patch) → remove(id)
+       * 小组件显示在窗口四角，纯展示、点击穿透，不会挡住阅读区操作。
+       */
+      addWidget: (widget: unknown) => callApi('ui.widget.add', [widget]),
+      updateWidget: (id: string, patch: unknown) => callApi('ui.widget.update', [id, patch]),
+      removeWidget: (id: string) => callApi('ui.widget.remove', [id]),
+      clearWidgets: () => callApi('ui.widget.clear', []),
+      /** 覆盖界面配色（需要 ui.style 权限）；resetStyle 恢复 */
+      setStyle: (style: unknown) => callApi('ui.style.set', [style]),
+      resetStyle: () => callApi('ui.style.reset', [])
     },
     settings: {
       get: () => callApi('settings.get', []),
@@ -205,7 +244,9 @@ function runPluginCode(code: string, current: PluginHostSpec): void {
     api,
     console: pluginConsole,
     setTimeout,
-    clearTimeout
+    clearTimeout,
+    setInterval,
+    clearInterval
   }
 
   type PluginFactory = (
@@ -215,6 +256,8 @@ function runPluginCode(code: string, current: PluginHostSpec): void {
     console: typeof pluginConsole,
     setTimeout: typeof globalThis.setTimeout,
     clearTimeout: typeof globalThis.clearTimeout,
+    setInterval: typeof globalThis.setInterval,
+    clearInterval: typeof globalThis.clearInterval,
     process: undefined,
     require: undefined,
     global: Record<string, unknown>,
@@ -224,7 +267,7 @@ function runPluginCode(code: string, current: PluginHostSpec): void {
   let factory: PluginFactory
   try {
     factory = vm.runInThisContext(
-      `(function (module, exports, api, console, setTimeout, clearTimeout, process, require, global, globalThis) {\n${code}\n})`,
+      `(function (module, exports, api, console, setTimeout, clearTimeout, setInterval, clearInterval, process, require, global, globalThis) {\n${code}\n})`,
       { filename: `${current.id}/main.js`, displayErrors: true }
     ) as PluginFactory
   } catch (error) {
@@ -240,6 +283,8 @@ function runPluginCode(code: string, current: PluginHostSpec): void {
       pluginConsole,
       setTimeout,
       clearTimeout,
+      setInterval,
+      clearInterval,
       undefined,
       undefined,
       sandboxGlobal,
@@ -259,17 +304,24 @@ function runPluginCode(code: string, current: PluginHostSpec): void {
 
   try {
     const result = (activate as (apiValue: unknown) => unknown)(api)
-    // activate 允许返回 Promise，但不阻塞 ready：命令注册通常发生在 activate 内，
-    // 主进程收到 ready 后照常可以接受后续的 command-registered 消息。
-    void Promise.resolve(result).catch((error: unknown) => {
-      console.error(`[plugin:${current.id}] activate 异步失败`, error)
-    })
+    /*
+     * ★ 26B1V03：等 activate 返回的 Promise 落地后再报 ready。
+     *   旧实现同步激活后立刻 ready，异步 activate（例如先 await api.ui.addWidget
+     *   再注册命令）会在 ready 之后才注册命令 —— 界面拿到空命令表，
+     *   表现为「插件装上但菜单里没有」。现在命令与组件都就绪后才算启动完成。
+     */
+    Promise.resolve(result).then(
+      () => {
+        post({ type: 'ready' })
+      },
+      (error: unknown) => {
+        console.error(`[plugin:${current.id}] activate 异步失败`, error)
+        post({ type: 'activate-error', error: `activate 抛错：${errorText(error)}` })
+      }
+    )
   } catch (error) {
     post({ type: 'activate-error', error: `activate 抛错：${errorText(error)}` })
-    return
   }
-
-  post({ type: 'ready' })
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +379,19 @@ function handleMessage(raw: HostInbound): void {
       pending.delete(message.callId)
       if (message.ok) entry.resolve(message.value)
       else entry.reject(new Error(message.error ?? '主进程拒绝了这个调用'))
+      break
+    }
+    case 'event': {
+      const message = raw as EventMessage
+      const handlers = eventHandlers.get(message.name)
+      if (!handlers) break
+      for (const handler of [...handlers]) {
+        try {
+          handler(message.data)
+        } catch (error) {
+          console.error(`[plugin:${spec?.id ?? '?'}] 事件 ${message.name} 回调出错`, error)
+        }
+      }
       break
     }
     default:

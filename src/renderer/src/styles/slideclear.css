@@ -77,6 +77,8 @@
  * ============================================================ */
 
 .slideclear {
+  --slide-knob: 32px;
+
   position: relative;
   display: flex;
   align-items: center;
@@ -93,9 +95,20 @@
 
   cursor: pointer;
   user-select: none;
-  /* 触屏上禁止浏览器自己的手势解释，否则拖动会被当成滚动 */
-  touch-action: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  /*
+   * ★ 触屏修复（26B1V03）：
+   *   base.css 的 `button, [role='button'] { touch-action: manipulation }`
+   *   与本组件同元素（role="button"）且级联位置更靠后，把这里的
+   *   `touch-action: none` 盖成了 manipulation —— 触屏一拖就被浏览器
+   *   当成页面手势，立刻派发 pointercancel，圆钮完全拖不动。
+   *   这里用 `.slideclear[role='button']` 提一级优先级并加 !important，
+   *   同时禁止浏览器接管手势；鼠标路径不受影响。
+   */
+  touch-action: none !important;
   overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* 进度填充：跟着圆钮推进，给出「已完成多少」的反馈 */
@@ -136,14 +149,16 @@
   font-weight: 600;
 }
 
-/* 圆钮：拖到底触发清屏 */
+/* 圆钮：拖到底触发清屏；绝对定位，left 由组件按进度计算 */
 .slideclear__knob {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   display: grid;
   place-items: center;
 
-  width: 32px;
-  height: 32px;
+  width: var(--slide-knob);
+  height: var(--slide-knob);
   border-radius: 50%;
 
   background: rgb(232 236 244);
@@ -200,14 +215,10 @@
 
   /* 手指比鼠标粗，滑动条整体放大一档更好操作 */
   .slideclear {
+    --slide-knob: 40px;
     width: 200px;
     height: 48px;
     border-radius: 24px;
-  }
-
-  .slideclear__knob {
-    width: 40px;
-    height: 40px;
   }
 
   .slideclear__text {

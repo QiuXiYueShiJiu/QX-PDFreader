@@ -302,7 +302,12 @@ export interface PdfAppApi {
     uninstall: (pluginId: string) => Promise<{ ok: boolean; error?: string }>
     setEnabled: (pluginId: string, enabled: boolean) => Promise<{ ok: boolean }>
     openFolder: () => Promise<string>
-    setDocument: (path: string, text: string) => Promise<boolean>
+    setDocument: (path: string, text: string, page?: number, pageCount?: number) => Promise<boolean>
+    getWidgets: () => Promise<PluginWidgetLike[]>
+    onWidgets: (cb: (widgets: PluginWidgetLike[]) => void) => () => void
+    getStyles: () => Promise<PluginStyleLike[]>
+    onStyles: (cb: (styles: PluginStyleLike[]) => void) => () => void
+    onSettingsPatch: (cb: (patch: Record<string, unknown>) => void) => () => void
     onChanged: (cb: (list: unknown[]) => void) => () => void
   }
   update: {
@@ -355,6 +360,24 @@ export interface UpdateInfoLike {
   asset?: { name: string; size: number; url: string }
   error?: string
 }
+/** 插件悬浮小组件（主进程 plugin:get-widgets / plugin:widgets 下发） */
+export interface PluginWidgetLike {
+  pluginId: string
+  id: string
+  slot: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+  title?: string
+  text?: string
+  subtext?: string
+  accent?: string
+  order?: number
+}
+
+/** 插件覆盖的界面配色（键为 accent / bg / surface / text / muted / border / readerBg） */
+export interface PluginStyleLike {
+  pluginId: string
+  style: Record<string, string>
+}
+
 declare global {
   interface Window {
     pdfApp: PdfAppApi

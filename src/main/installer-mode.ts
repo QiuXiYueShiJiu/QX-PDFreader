@@ -18,10 +18,9 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { copyFile, mkdir, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { request as httpsRequest } from 'node:https'
@@ -119,14 +118,15 @@ async function reg(args: string[]): Promise<boolean> {
   }
 }
 
-/** 创建桌面 / 开始菜单快捷方式（shell.writeShortcutLink 原生，不调用 PowerShell） */
-function createShortcut(linkPath: string, target: string, cwd: string): boolean {
+/** 创建快捷方式（shell.writeShortcutLink 原生，不调用 PowerShell）；args 用于带 --uninstall 的卸载入口 */
+function createShortcut(linkPath: string, target: string, cwd: string, args?: string, description?: string): boolean {
   try {
     mkdirSync(dirname(linkPath), { recursive: true })
     return shell.writeShortcutLink(linkPath, 'create', {
       target,
       cwd,
-      description: `${APP_NAME} ${displayVersion()}`,
+      ...(args ? { args } : {}),
+      description: description ?? `${APP_NAME} ${displayVersion()}`,
       icon: target,
       iconIndex: 0
     })
@@ -139,7 +139,25 @@ function desktopShortcutPath(): string {
   return join(app.getPath('desktop'), `${APP_NAME}.lnk`)
 }
 
+/** 开始菜单里的产品文件夹（程序 + 卸载两个快捷方式同放一处） */
+function startMenuDir(): string {
+  return join(
+    app.getPath('appData'),
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    APP_NAME
+  )
+}
+
+/** 开始菜单里的主程序快捷方式（新布局：产品文件夹内） */
 function startMenuShortcutPath(): string {
+  return join(startMenuDir(), `${APP_NAME}.lnk`)
+}
+
+/** 旧版本直接放在 Programs 根下的快捷方式：升级时顺手清掉 */
+function legacyStartMenuShortcutPath(): string {
   return join(
     app.getPath('appData'),
     'Microsoft',
@@ -148,6 +166,11 @@ function startMenuShortcutPath(): string {
     'Programs',
     `${APP_NAME}.lnk`
   )
+}
+
+/** 开始菜单里的「卸载」快捷方式 */
+function startMenuUninstallShortcutPath(): string {
+  return join(startMenuDir(), `卸载 ${APP_NAME}.lnk`)
 }
 
 /**
@@ -324,12 +347,14 @@ async function installFiles(
   }
 }
 
-/** .reg 文件里的字符串值转义：反斜杠与双引号都要加转义 */
-function regEscape(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-}
-
-/** 用一次 reg import 写入整段卸载信息（比逐条 reg add 启动 10 次进程快得多） */
+/**
+ * 写入 Windows「应用和功能」的卸载登记（26B1V03 重写）。
+ *
+ * 旧实现先写 .reg 再 reg import，失败后逐条 reg add 兜底且不核对结果：
+ * 编码/权限稍有差异就可能整段没写进去，用户看到的就是「装了但没有卸载程序」。
+ * 现在直接逐条 reg add 并核对每一条结果；HKLM 写不进时自动改写到 HKCU
+ * （普通用户也能在「已安装的应用」里看到并卸载），并把失败项作为警告返回。
+ */
 async function writeUninstallRegistry(
   targetDir: string,
   installedExe: string,
@@ -349,35 +374,34 @@ async function writeUninstallRegistry(
     ['NoRepair', 'REG_DWORD', '1'],
     ['EstimatedSize', 'REG_DWORD', String(Math.max(1, Math.round(bytes / 1024)))]
   ]
-  const keyPath = UNINSTALL_KEY.replace(/^HKLM\\/i, 'HKEY_LOCAL_MACHINE\\')
-  const lines = ['Windows Registry Editor Version 5.00', '', `[${keyPath}]`]
-  for (const [name, type, value] of values) {
-    lines.push(
-      type === 'REG_DWORD'
-        ? `"${name}"=dword:${Number(value).toString(16).padStart(8, '0')}`
-        : `"${name}"="${regEscape(value)}"`
-    )
-  }
-  const regFile = join(tmpdir(), `qx-uninstall-${process.pid}-${Date.now()}.reg`)
-  let imported = false
-  try {
-    /* 注册表文件必须是带 BOM 的 UTF-16LE，否则中文（产品名/安装路径）会乱码 */
-    const content = `\ufeff${lines.join('\r\n')}\r\n`
-    await writeFile(regFile, Buffer.from(content, 'utf16le'))
-    imported = await reg(['import', regFile])
-  } catch {
-    imported = false
-  } finally {
-    await unlink(regFile).catch(() => undefined)
-  }
-  if (!imported) {
-    /* 兜底：退回逐条 reg add，保证卸载项一定写得进去 */
-    await reg(['add', UNINSTALL_KEY, '/f'])
+
+  /** 逐条写入指定根键并回读核对；返回失败项 */
+  const writeUnder = async (key: string): Promise<string[]> => {
+    const failed: string[] = []
+    // 先把整键清一次，避免旧版本残留同名值（例如旧 UninstallString）
+    await reg(['delete', key, '/f'])
+    if (!(await reg(['add', key, '/f']))) return values.map(([name]) => name)
     for (const [name, type, value] of values) {
-      const ok = await reg(['add', UNINSTALL_KEY, '/v', name, '/t', type, '/d', value, '/f'])
-      if (!ok) warnings.push(`写入注册表失败：${name}`)
+      const ok = await reg(['add', key, '/v', name, '/t', type, '/d', value, '/f'])
+      if (!ok) failed.push(name)
     }
+    for (const [name] of values) {
+      if (!(await reg(['query', key, '/v', name]))) failed.push(name)
+    }
+    return [...new Set(failed)]
   }
+
+  const hklmFailed = await writeUnder(UNINSTALL_KEY)
+  if (hklmFailed.length === 0) return warnings
+
+  // HKLM 写不进去（受限账户/策略拦截）时改写到当前用户键；Windows 设置同样会显示
+  const hkcuKey = UNINSTALL_KEY.replace(/^HKLM\\/i, 'HKCU\\')
+  const hkcuFailed = await writeUnder(hkcuKey)
+  if (hkcuFailed.length === 0) {
+    console.warn(`[installer] HKLM 卸载项写入不完整，已改写到 HKCU：${hklmFailed.join(',')}`)
+    return warnings
+  }
+  warnings.push(`卸载登记写入失败：${hkcuFailed.join('、')}`)
   return warnings
 }
 
@@ -395,7 +419,7 @@ function postFeedback(text: string, source: string): Promise<boolean> {
             'Content-Length': String(body.length),
             'User-Agent': 'QX-PDFreader-Uninstaller'
           },
-          timeout: 8000
+          timeout: 10000
         },
         (res) => {
           res.resume()
@@ -456,7 +480,13 @@ function userDataCandidates(): string[] {
 function scheduleSelfDelete(installDir: string): void {
   if (process.platform !== 'win32') return
   const dir = installDir.replace(/"/g, '')
-  const cmd = `ping 127.0.0.1 -n 2 >nul & rmdir /s /q "${dir}" 2>nul & ping 127.0.0.1 -n 3 >nul & rmdir /s /q "${dir}" 2>nul`
+  /*
+   * 当前卸载器自己就跑在安装目录里，必须先等它退出再删。
+   * 旧实现只试两次（约 5 秒），碰到大目录删除慢或安全软件占用就留下半个目录；
+   * 现在每秒重试一次，最多 20 次，目录已消失后 rmdir 立即返回。
+   */
+  const attempts = Array.from({ length: 20 }, () => `ping 127.0.0.1 -n 2 >nul & rmdir /s /q "${dir}" 2>nul`)
+  const cmd = attempts.join(' & ')
   try {
     const child = spawn('cmd.exe', ['/d', '/s', '/c', cmd], {
       detached: true,
@@ -618,6 +648,21 @@ function registerInstallerIpc(sourceDir: string): void {
         if (!createShortcut(startMenuShortcutPath(), installedExe, targetDir)) {
           warnings.push('开始菜单快捷方式创建失败')
         }
+        // 顺带清掉旧版直接放在 Programs 根目录的快捷方式，避免开始菜单出现两个同名图标
+        await removeIfExists(legacyStartMenuShortcutPath())
+      }
+      /*
+       * 卸载入口：开始菜单产品文件夹里固定放一个「卸载」快捷方式（带 --uninstall）。
+       * 「设置 → 应用」里的卸载项仍由下面的注册表项提供，两者走同一条卸载程序。
+       */
+      if (!createShortcut(
+        startMenuUninstallShortcutPath(),
+        installedExe,
+        targetDir,
+        '--uninstall',
+        `卸载 ${APP_NAME}`
+      )) {
+        warnings.push('开始菜单卸载快捷方式创建失败')
       }
 
       sendProgress({ stage: 'registry', percent: 99, text: '正在写入卸载信息…' })
@@ -694,14 +739,26 @@ function registerUninstallIpc(): void {
     const keepUserData = data.keepUserData === true
     const feedback = typeof data.feedback === 'string' ? data.feedback.trim().slice(0, 4000) : ''
     const contact = typeof data.contact === 'string' ? data.contact.trim().slice(0, 200) : ''
+    const warnings: string[] = []
 
     busy = true
     try {
+      const installedExe = join(installDir, EXE_NAME)
+
+      /*
+       * 用户填了反馈就先发：此时程序文件还在，网络失败也只作为警告，
+       * 绝不因为反馈发不出去而卡住卸载；返回结果会告诉用户到底发没发成功。
+       */
       if (feedback) {
-        sendProgress({ stage: 'feedback', percent: 10, text: '正在发送卸载反馈…' })
-        const text = `${feedback}\r\n---\r\n${contact}\r\n---\r\nversion=${displayVersion()}`
-        await postFeedback(text, 'uninstaller')
+        sendProgress({ stage: 'feedback', percent: 8, text: '正在发送卸载反馈…' })
+        const text = `${feedback}\r\n---\r\n${contact || '联系方式：未填写'}\r\n---\r\nversion=${displayVersion()}`
+        const sent = await postFeedback(text, 'uninstaller')
+        if (!sent) warnings.push('卸载反馈发送失败（网络不可用或反馈服务器未响应），不影响卸载。')
       }
+
+      // 先结束还在运行的阅读器 / 守护进程，否则 Windows 不允许删除正在占用的程序文件
+      sendProgress({ stage: 'stop', percent: 20, text: '正在关闭正在运行的程序…' })
+      await stopRunningApp(installedExe)
 
       sendProgress({ stage: 'config', percent: 30, text: keepUserData ? '已选择保留用户配置' : '正在清理用户配置…' })
       if (!keepUserData) {
@@ -711,18 +768,33 @@ function registerUninstallIpc(): void {
       sendProgress({ stage: 'shortcuts', percent: 50, text: '正在移除快捷方式…' })
       await removeIfExists(desktopShortcutPath())
       await removeIfExists(startMenuShortcutPath())
+      await removeIfExists(startMenuUninstallShortcutPath())
+      await removeIfExists(legacyStartMenuShortcutPath())
+      // 产品文件夹空了就一起删掉
+      try {
+        await rm(startMenuDir(), { recursive: true, force: true })
+      } catch {
+        /* 忽略 */
+      }
 
-      sendProgress({ stage: 'registry', percent: 70, text: '正在移除卸载注册信息…' })
-      await reg(['delete', UNINSTALL_KEY, '/f'])
+      sendProgress({ stage: 'registry', percent: 70, text: '正在移除卸载登记信息…' })
+      const hklmGone = await reg(['delete', UNINSTALL_KEY, '/f'])
+      const hkcuKey = UNINSTALL_KEY.replace(/^HKLM\\/i, 'HKCU\\')
+      const hkcuGone = await reg(['delete', hkcuKey, '/f'])
+      if (!hklmGone && !hkcuGone) {
+        // 两个键都不存在也算正常（之前可能只写了其中一个）
+        const stillThere = await reg(['query', UNINSTALL_KEY])
+        if (stillThere) warnings.push('卸载登记信息未能从注册表移除')
+      }
 
       sendProgress({ stage: 'files', percent: 90, text: '正在移除程序文件…' })
       scheduleSelfDelete(installDir)
 
       sendProgress({ stage: 'done', percent: 100, text: '卸载完成' })
-      return { ok: true, path: installDir }
+      return { ok: true, path: installDir, warnings }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return { ok: false, error: `卸载失败：${message}` }
+      return { ok: false, error: `卸载失败：${message}`, warnings }
     } finally {
       busy = false
     }
