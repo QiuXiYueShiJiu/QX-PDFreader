@@ -159,6 +159,37 @@ html[data-pack='glass'] .dock {
   font-size: 11px;
 }
 
+/* 透明度滑杆：每笔独立不透明度，与粗细组同高但再窄一点 */
+.dock__group--opacity {
+  min-width: 92px;
+  gap: 3px;
+  color: rgb(var(--muted));
+}
+
+.dock__group--opacity .ribbon__slider {
+  width: 56px;
+}
+
+.dock__group--opacity .ribbon__readout {
+  min-width: 28px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 触屏：滑杆拇指至少 24px，符合触摸目标；负值上移半高避免偏离轨道 */
+@media (pointer: coarse) {
+  .dock__group--opacity .ribbon__slider::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -10px;
+  }
+
+  .dock__group--opacity .ribbon__slider::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+}
+
 /* 清屏滑块（SlideToClear）在底部条里不需要额外外边距 */
 
 .dock .slideclear {
@@ -195,6 +226,14 @@ html[data-pack='glass'] .dock {
 
   .dock__group--width .ribbon__slider {
     width: 64px;
+  }
+
+  .dock__group--opacity {
+    min-width: 76px;
+  }
+
+  .dock__group--opacity .ribbon__slider {
+    width: 44px;
   }
 }
 

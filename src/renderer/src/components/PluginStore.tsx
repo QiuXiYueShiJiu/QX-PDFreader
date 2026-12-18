@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { Download, FolderOpen, Github, Package, RefreshCw, Server, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Download, FolderOpen, Github, Package, RefreshCw, Server, Trash2, X } from 'lucide-react'
 import { useViewer } from '../store'
 
 /** 权限的中文说明：装之前用户得看懂要授权什么 */
@@ -63,6 +63,9 @@ export function PluginStore(): JSX.Element | null {
   // 插件通用提示文案与忙碌标志
   const note = useViewer((s) => s.pluginNote)
   const busy = useViewer((s) => s.pluginBusy)
+  /* 风险告知：确认前禁用所有安装入口；会话内只需确认一次 */
+  const riskAck = useViewer((s) => s.pluginRiskAck)
+  const setRiskAck = useViewer((s) => s.setPluginRiskAck)
   // 当前分页：发现 / 已装
   const [tab, setTab] = useState<'discover' | 'installed'>('discover')
   /*
@@ -149,7 +152,7 @@ export function PluginStore(): JSX.Element | null {
           <div>
             <h2 className="plugin-store__title">插件商店</h2>
             <p className="plugin-store__sub">
-              插件能扩展功能，也可能读写文件或联网 —— 装之前请看清它要哪些权限。主题配色在「设置 → 外观 → 主题商店」。
+              插件能扩展功能，也可能读写文件或联网 —— 安装前请确认风险告知；下面的「能力」只是声明，不是安全保证。主题配色在「设置 → 外观 → 主题商店」。
             </p>
           </div>
           <div className="plugin-store__tools">
@@ -193,8 +196,32 @@ export function PluginStore(): JSX.Element | null {
             data-tb-id="plugin-tab-installed"
             onClick={() => setTab('installed')}
           >
-            <ShieldCheck size={15} /> 已装 {installed.length > 0 ? `(${installed.length})` : ''}
+            <Package size={15} /> 已装 {installed.length > 0 ? `(${installed.length})` : ''}
           </button>
+        </div>
+
+        {/*
+         * F-001 用户侧配套：manifest 权限只是能力声明，不是安全边界。
+         * 这里必须直说「插件可越权读写/执行」并锁定安装入口，不能只写「申请了 X 权限」。
+         */}
+        <div className="plugin-store__risk" role="note" data-plugin-risk="1">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>安装前请知悉</strong>
+            <p>
+              插件是外部代码，安装后会以当前用户权限在本机运行；清单里的权限只是功能说明，不是安全边界 ——
+              插件可以绕过它读写文件、执行命令或任意联网。只安装你信任的来源（官方插件库 / 可信作者）。
+            </p>
+            <label className="plugin-store__risk-ack">
+              <input
+                type="checkbox"
+                checked={riskAck}
+                data-tb-id="plugin-risk-ack"
+                onChange={(e) => setRiskAck(e.target.checked)}
+              />
+              我已了解风险，只安装可信来源的插件
+            </label>
+          </div>
         </div>
 
         {note ? (
@@ -231,8 +258,8 @@ export function PluginStore(): JSX.Element | null {
                 className="plugin-store__ghost"
                 data-tb-id="plugin-install-local"
                 onClick={() => void installLocal()}
-                disabled={busy}
-                title="从本地选一个 .qxplugin 文件安装"
+                disabled={busy || !riskAck}
+                title={riskAck ? '从本地选一个 .qxplugin 文件安装' : '请先勾选上方风险告知'}
               >
                 <FolderOpen size={15} /> 从文件安装
               </button>
@@ -331,7 +358,7 @@ export function PluginStore(): JSX.Element | null {
                     </div>
                     <p className="plugin-store__desc">{item.description ?? '没有说明'}</p>
                     <p className="plugin-store__perm">
-                      <ShieldCheck size={13} /> {permText(item.permissions)}
+                      <AlertTriangle size={13} /> 声明的能力（非安全保证）：{permText(item.permissions)}
                     </p>
                     <div className="plugin-store__item-foot">
                       <span className="plugin-store__author">{item.author ?? '佚名'}</span>
@@ -347,8 +374,8 @@ export function PluginStore(): JSX.Element | null {
                         type="button"
                         className="plugin-store__install"
                         data-tb-id={`plugin-install-${item.id}`}
-                        disabled={installing === item.id || !ready}
-                        title={ready ? undefined : '清单条目缺少有效的 https 下载地址或 sha256 校验值，无法安装'}
+                        disabled={installing === item.id || !ready || !riskAck}
+                        title={!riskAck ? '请先勾选上方风险告知' : ready ? undefined : '清单条目缺少有效的 https 下载地址或 sha256 校验值，无法安装'}
                         onClick={() => void installFromShop(item)}
                       >
                         <Download size={14} />{' '}
@@ -383,7 +410,7 @@ export function PluginStore(): JSX.Element | null {
                   </h3>
                   <p className="plugin-store__desc">{plugin.error ?? plugin.description ?? '没有说明'}</p>
                   <p className="plugin-store__perm">
-                    <ShieldCheck size={13} /> {permText(plugin.permissions)}
+                    <AlertTriangle size={13} /> 声明的能力（非安全保证）：{permText(plugin.permissions)}
                   </p>
                 </div>
                 <div className="plugin-store__row-actions">
@@ -441,7 +468,7 @@ export function PluginStore(): JSX.Element | null {
               <dd>{detail.author ?? '佚名'}</dd>
               <dt>分类</dt>
               <dd>{detail.category ?? '其它'}</dd>
-              <dt>权限</dt>
+              <dt>声明的能力（非安全保证）</dt>
               <dd>{permText(detail.permissions)}</dd>
               {detail.minAppVersion ? (
                 <>
@@ -479,9 +506,11 @@ export function PluginStore(): JSX.Element | null {
               data-tb-id={`plugin-detail-install-${detail.id}`}
               disabled={
                 installing === detail.id ||
+                !riskAck ||
                 !/^https:\/\//i.test(detail.download ?? '') ||
                 !/^[0-9a-f]{64}$/i.test(detail.sha256 ?? '')
               }
+              title={riskAck ? undefined : '请先勾选上方风险告知'}
               onClick={() => void installFromShop(detail)}
             >
               <Download size={14} />{' '}

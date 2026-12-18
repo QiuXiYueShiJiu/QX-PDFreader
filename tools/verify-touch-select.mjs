@@ -133,14 +133,20 @@ const INSTALL = `
       /* 优先挑文字长一点的（选词才有意义） */
       const long = spans.filter((s) => (s.textContent || '').trim().length >= 4)
       const pool = long.length ? long : spans
-      const pick = pool[Math.min(nth, pool.length - 1)]
-      if (!pick) continue
-      const r = pick.getBoundingClientRect()
-      return {
-        x: Math.round(r.left + Math.min(6, r.width / 2)),
-        y: Math.round(r.top + r.height / 2),
-        text: (pick.textContent || '').trim(),
-        page: p
+      /*
+       * 逐个候选做命中测试：底部悬浮画笔条/编辑条会盖住页面下沿，
+       * 只按「span 的 rect 在视口内」挑一个点，可能正好落在浮层下面
+       * （caretRangeFromPoint 命中浮层 → 长按/双击选词为空）。
+       * 优先从 nth 开始，找不到再回退到整池。
+       */
+      const ordered = [...pool.slice(Math.min(nth, pool.length - 1)), ...pool]
+      for (const pick of ordered) {
+        const r = pick.getBoundingClientRect()
+        const x = Math.round(r.left + Math.min(6, r.width / 2))
+        const y = Math.round(r.top + r.height / 2)
+        const hit = document.elementFromPoint(x, y)
+        if (!hit || !hit.closest('.pdf-page') || !hit.closest('.textLayer')) continue
+        return { x, y, text: (pick.textContent || '').trim(), page: p }
       }
     }
     return null

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.2.0.0-2f6fed" />
+  <img alt="version" src="https://img.shields.io/badge/version-26B1V05-2f6fed" />
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4" />
   <img alt="license" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-e5484d" />
   <img alt="offline" src="https://img.shields.io/badge/network-%E5%8F%AA%E6%A3%80%E6%9F%A5%E6%9B%B4%E6%96%B0-16a34a" />
@@ -310,7 +310,7 @@
 |---|---|---|
 | 安装方式 | 向导（可选目录与快捷方式） | 一路到底静默装好 |
 | 适合 | 自己电脑、需要挑安装位置 | 教室一体机、批量部署 |
-| 文件名 | `QX-PDFreader-2.2.0.0-setup.exe`（公开下载用 ASCII 名） | `PDF阅读器-快速安装.exe` |
+| 文件名 | `QX-PDFreader-26B1V05-setup.exe`（公开下载用 ASCII 名） | `PDF阅读器-快速安装.exe` |
 
 ### 安装步骤
 
@@ -331,7 +331,7 @@ PDF阅读器-快速安装.exe /S
 ### 校验安装包
 
 ```powershell
-Get-FileHash .\QX-PDFreader-2.2.0.0-setup.exe -Algorithm SHA256
+Get-FileHash .\QX-PDFreader-26B1V05-setup.exe -Algorithm SHA256
 ```
 
 ---
@@ -466,6 +466,14 @@ A：工具箱「加密」可以加/解密码；带打开密码的 PDF 需先解�
 ---
 
 ## 更新日志
+
+### 26B1V05（2026-12-18）
+
+- **画笔透明度改为每笔独立**：底部悬浮条新增「透明」滑杆（20%–100%，步长 2%）。滑杆只决定下一笔的透明度，已经画好的笔迹不会被追溯修改；每笔的透明度写进笔迹数据，导出 PDF 时逐笔还原，便签图标不受影响。
+- **形状填充可调节**：矩形/椭圆新增填充透明度滑杆（5%–80%）；给已填充图形换色时，填充同步换成新色，不再出现「边框变色、填充还是旧色」。选中图形时填充/虚线开关反映真实状态。
+- **启动更快、首屏不再短暂无响应**：插件宿主延后到 2.2 秒、大面板按需加载、缩略图缓存延后到 6 秒；旧安装包/工作副本清理改为异步并延后到 20 秒，不再同步堵主进程。
+- **插件体系**：安装前强制风险告知与确认；权限展示改为「声明的能力（非安全保证）」。新增只读 `settings.read` / `document.getTitle`，并补上解压炸弹预检、重定向复检、可执行后缀拦截、原型键过滤与命令 id 校验。
+- **回归**：新增每笔透明度与 ZIP 限额单测、隐藏实例端到端用例；`npm test` 37/37、`typecheck` 通过。
 
 ### 2.2.0.0（2026-11-10）
 

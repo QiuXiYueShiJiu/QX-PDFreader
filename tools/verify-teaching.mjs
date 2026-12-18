@@ -302,12 +302,11 @@ const rail = await json(`(() => {
 })()`)
 check(!rail.hasFullscreen, '右侧栏没有「全屏」按钮（v2.1.3 起彻底移除）', `右侧 ${rail.count} 个按钮：${rail.labels.join('/')}`)
 
-/* ---------- ⑨ 启动声明浮层已按用户要求下线（2026-10-26） ---------- */
+/* ---------- ⑨ 启动声明浮层（当前产品保留） ---------- */
 /*
- * 用户口径（1.0.9.x）：「布局只留 office 式…不需要声明」。
- * 右下角的启动声明浮层已经从产品里删掉，这里改成**反向断言** ——
- * 浮层不许再回来，也不许有残留的 × / 「不再提示」按钮。
- * （原来那 6 条正向断言就是在测试一个已经被删掉的功能，全是假红。）
+ * 基线契约已随产品恢复：DisclaimerToast 仍是默认显示的右下角浮层，
+ * 提供「本次关闭」与「不再提示」两种出口（见 DisclaimerToast.tsx）。
+ * 旧断言写的是「浮层已下线」，与当前源码相反，属测试契约过期。
  */
 await json(`(() => {
   window.__store.setState({ disclaimerDismissed: false })
@@ -324,9 +323,16 @@ const dis = await json(`(() => {
     anyText: /本软件免费提供|早期版本|报告给开发者/.test(document.body.textContent || '')
   }
 })()`)
-check(!dis.present, '启动声明浮层已下线（不再出现在右下角）', dis.present ? '仍然存在' : '无 [data-disclaimer]')
-check(!dis.hasClose && !dis.hasMute, '没有残留的 × / 「不再提示」按钮', `×=${dis.hasClose} 勾选=${dis.hasMute}`)
-check(!dis.anyText, '界面上没有声明文案残留', dis.anyText ? '仍有「本软件免费提供/早期版本」字样' : '')
+check(dis.present, '启动声明浮层显示在右下角', dis.present ? '存在 [data-disclaimer]' : '未找到')
+check(dis.hasClose && dis.hasMute, '声明带 × 与「不再提示」按钮', `×=${dis.hasClose} 勾选=${dis.hasMute}`)
+check(dis.anyText, '声明文案完整', dis.anyText ? '包含免费提供/早期版本/反馈提示' : '缺少文案')
+const disClosed = await json(`(async () => {
+  const btn = document.querySelector('[data-tb-id="disclaimer-close"]')
+  if (btn) btn.click()
+  await new Promise((r) => setTimeout(r, 300))
+  return { present: !!document.querySelector('[data-disclaimer="1"]') }
+})()`)
+check(!disClosed.present, '点 × 后本次声明收起', disClosed.present ? '仍然存在' : '已收起')
 
 /* ---------- 收尾：恢复干净状态 ---------- */
 await json(`(() => {

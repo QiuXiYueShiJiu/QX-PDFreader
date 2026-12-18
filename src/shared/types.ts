@@ -161,6 +161,14 @@ export interface ReaderSettings {
   /** 是否启用键盘快捷键 */
   enableShortcuts: boolean
   /**
+   * 墨迹整体不透明度（0.2~1，默认 0.92）。
+   * 作用在整张墨迹层而不是逐笔 globalAlpha，避免交叠处越叠越深。
+   * 导出 PDF 时由 anno-export 读取同一个值。
+   */
+  penOpacity: number
+  /** 新画矩形/椭圆的填充不透明度（0.05~0.8，默认 0.22） */
+  shapeFillAlpha: number
+  /**
    * 要由秋夕接管的文件后缀（小写、带点，如 ['.pdf', '.png']）。
    *
    * 勾了就写 HKCU\Software\Classes 并清掉该后缀的 UserChoice，

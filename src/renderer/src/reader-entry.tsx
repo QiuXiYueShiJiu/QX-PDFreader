@@ -248,10 +248,12 @@ async function bootstrap(): Promise<void> {
       void (async () => {
         try {
           /*
-           * 延后到首屏画完之后再做：缩略图要再解析一次 PDF、渲染一页，
-           * 跟正文抢 worker/CPU 会明显拖慢「打开文件到看见第一页」。
+           * 延后到 6 秒后再做：缩略图要再起一个 worker 重解析整份 PDF、
+           * 在渲染主线程 render 首页并编码 PNG——1.8 秒正好撞上用户刚开始
+           * 翻页/书写，是「刚打开短暂无响应 + 占用尖峰」的可复现来源。
+           * 缩略图只服务侧栏，晚几秒出现不影响阅读。
            */
-          await new Promise((resolve) => setTimeout(resolve, 1800))
+          await new Promise((resolve) => setTimeout(resolve, 6000))
           if (await api.thumb.fresh(path)) return
           const { renderThumbDataUrl } = await import('./thumb')
           const dataUrl = await renderThumbDataUrl(path, 512)

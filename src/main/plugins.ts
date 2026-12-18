@@ -49,6 +49,7 @@
 import { app, dialog, ipcMain, net, shell } from 'electron'
 import { isPathInside } from '@shared/path-guard'
 import { createHash } from 'node:crypto'
+import { zipUncompressedSize } from '@shared/zip-guard'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { unzipSync } from 'fflate'
@@ -244,7 +245,11 @@ export function validateManifest(manifest: PluginManifest): string | null {
     if (!Array.isArray(manifest.allowedHosts)) return 'allowedHosts 必须是数组'
     if (manifest.allowedHosts.length > 32) return 'allowedHosts 最多 32 条'
     const bad = manifest.allowedHosts.find(
-      (host) => typeof host !== 'string' || host.length > 253 || !HOSTNAME_RE.test(host)
+      (host) =>
+        typeof host !== 'string' ||
+        host.length > 253 ||
+        !HOSTNAME_RE.test(host) ||
+        /^(localhost|\d+\.\d+\.\d+\.\d+)$/i.test(host)
     )
     if (bad !== undefined) return `allowedHosts 里有不合法的主机名：${String(bad)}`
   }
@@ -272,7 +277,12 @@ export interface InstallResult {
 export function installFromArchive(archivePath: string): InstallResult {
   let files: Record<string, Uint8Array>
   try {
-    files = unzipSync(new Uint8Array(readFileSync(archivePath)))
+    const raw = new Uint8Array(readFileSync(archivePath))
+    const uncompressed = zipUncompressedSize(raw)
+    if (uncompressed === null || uncompressed > 64 * 1024 * 1024) {
+      return { ok: false, error: '插件包解压后大小无法静态确认或超过 64MB，已拒绝安装' }
+    }
+    files = unzipSync(raw)
   } catch (error) {
     return { ok: false, error: `解压失败：${(error as Error).message}` }
   }
@@ -754,18 +764,18 @@ export function registerPluginIpc(): void {
       return { ok: false, error: '下载地址不能带用户名或密码' }
     }
     const host = parsedUrl.hostname.toLowerCase()
-    const isPrivateHost =
-      host === 'localhost' ||
-      host === '0.0.0.0' ||
-      host === '[::1]' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    if (isPrivateHost) {
+    const isPrivateHost = (name: string): boolean =>
+      name === 'localhost' ||
+      name === '0.0.0.0' ||
+      name === '[::1]' ||
+      name.endsWith('.localhost') ||
+      name.endsWith('.local') ||
+      /^127\./.test(name) ||
+      /^10\./.test(name) ||
+      /^192\.168\./.test(name) ||
+      /^169\.254\./.test(name) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(name)
+    if (isPrivateHost(host)) {
       return { ok: false, error: `不接受来自内网地址 ${host} 的安装包` }
     }
     try {
@@ -779,6 +789,17 @@ export function registerPluginIpc(): void {
         clearTimeout(timer)
       }
       if (!res.ok) return { ok: false, error: `下载失败：HTTP ${res.status}` }
+      /* 重定向复检：初始 URL 合法不代表最终下载源合法（可能是被重定向到内网） */
+      const finalRaw = res.url || url
+      let finalUrl: URL | null = null
+      try {
+        finalUrl = new URL(finalRaw)
+      } catch {
+        finalUrl = null
+      }
+      if (!finalUrl || finalUrl.protocol !== 'https:' || isPrivateHost(finalUrl.hostname.toLowerCase())) {
+        return { ok: false, error: '下载地址重定向到了不合法或内网地址，已拒绝安装' }
+      }
       const declared = Number(res.headers.get('content-length') ?? 0) || 0
       if (declared > 32 * 1024 * 1024) {
         return { ok: false, error: '安装包过大（插件上限 32 MB）' }

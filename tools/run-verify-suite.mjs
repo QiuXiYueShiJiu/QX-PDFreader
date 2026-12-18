@@ -33,7 +33,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, openSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { installedExe, fixturePath } from '../scripts/packaging-paths.mjs'
@@ -68,6 +68,7 @@ const DEFAULT_SUITE = [
   'verify-jump-navigation.mjs', // 左侧导航点缩略图真的滚到那一页
   'verify-pen-e2e.mjs', // 起笔 / 大量 pointermove 不丢点 / 收笔落成批注
   'verify-drawbar.mjs', // 颜色盘唯一、粗细连续滑块、改色改粗真的影响笔迹、退出绘画后置灰不隐藏
+  'verify-stroke-opacity.mjs', // 每笔独立透明度：滑杆 → 两笔不同 o → 橅皮往返/切段不丢
   'verify-roam.mjs', // 漫游工具：手形图标 / 三工具恒有一个激活 / 点两次不退出 / 拖动平移 / 文字层让位 / Esc 回漫游
   'verify-eraser-e2e.mjs', // 橡皮端到端（含「按钮不被工具条遮挡」）
   'verify-multitouch-ink.mjs', // 多指并写不串点 / 中途抬指不丢点 / 上限 4 指 / 笔指共存 / 掌心擦除 / 多指擦除
@@ -252,6 +253,8 @@ const args = devMode
  *   赋值静默失败，见该脚本头部的说明）。日志是唯一可信证据。
  */
 const INSTANCE_LOG = join(root, 'test-results', `instance-${PORT}.log`)
+/* fresh clone 里 test-results/ 不存在；openSync 不会自动建父目录，这里补上 */
+mkdirSync(dirname(INSTANCE_LOG), { recursive: true })
 console.log(`启动：${EXE} ${args.join(' ')}`)
 console.log(`主进程日志：${INSTANCE_LOG}`)
 const instance = spawn(EXE, args, {

@@ -159,6 +159,10 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   performanceMode: false,
   uiScale: 1.15,
   enableShortcuts: true,
+  /* 新笔迹的独立透明度：每笔写入自己的 payload，旧笔迹不受滑杆影响 */
+  penOpacity: 0.92,
+  /* 新矩形/椭圆的填充透明度 */
+  shapeFillAlpha: 0.22,
   /* 默认不抢别人的默认程序：用户勾了才写注册表 */
   associatedExts: [],
   autoStart: false,
@@ -273,6 +277,8 @@ export function mergeSettings(raw: unknown): ReaderSettings {
     uiScale: Number.isFinite(input.uiScale) ? Number(input.uiScale) : base.uiScale,
     enableShortcuts:
       typeof input.enableShortcuts === 'boolean' ? input.enableShortcuts : base.enableShortcuts,
+    penOpacity: clamp(input.penOpacity ?? base.penOpacity, 0.2, 1),
+    shapeFillAlpha: clamp(input.shapeFillAlpha ?? base.shapeFillAlpha, 0.05, 0.8),
     associatedExts: Array.isArray(input.associatedExts)
       ? input.associatedExts
           .map((e) => String(e).toLowerCase().trim())

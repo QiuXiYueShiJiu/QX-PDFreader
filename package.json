@@ -1,6 +1,6 @@
 {
   "name": "QXClass",
-  "version": "26.2.1",
+  "version": "26.2.2",
   "description": "秋夕-PDF阅读器 —— 面向教学一体机的双栏批注式 PDF 阅读工具",
   "main": "./out/main/entry.js",
   "author": "秋夕月拾旧",
@@ -222,8 +222,8 @@
       "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
-    "buildVersion": "26B1V04"
+    "buildVersion": "26B1V05"
   },
-  "buildVersion": "26B1V04",
+  "buildVersion": "26B1V05",
   "productName": "秋夕-PDF阅读器"
 }

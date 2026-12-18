@@ -25,7 +25,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument } from '@cantoo/pdf-lib'
 
 const PORT = Number(process.argv[2] ?? 9280)
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')

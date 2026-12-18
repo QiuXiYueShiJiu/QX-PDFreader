@@ -234,9 +234,12 @@ async function main() {
     return { exists: !!el, text: el?.querySelector('.qx-widget__text')?.textContent ?? '', title: el?.querySelector('.qx-widget__title')?.textContent ?? '' }
   `)
   check('③ 插件小组件显示在右下角（文字 CW-1）', widgetShown?.exists === true && widgetShown?.text === 'CW-1', widgetShown?.text ?? '')
-  await ev(`window.pdfApp.plugins.run('qx.widget:bump')`)
+  /* 必须 return + 等 run 真正完成：ev 是 async IIFE，少了 return 拿到的是 undefined，
+     固定 300ms 在宿主刚启动/插件较多时不够，会误报 updateWidget 没刷新。 */
+  const bumpResult = await ev(`return window.pdfApp.plugins.run('qx.widget:bump')`)
+  check('③ 改小组件命令执行成功', bumpResult?.ok === true, JSON.stringify(bumpResult))
   await sleep(300)
-  const widgetUpdated = await ev(`document.querySelector('[data-plugin-widget="qx.widget:probe-widget"] .qx-widget__text')?.textContent ?? ''`)
+  const widgetUpdated = await ev(`return document.querySelector('[data-plugin-widget="qx.widget:probe-widget"] .qx-widget__text')?.textContent ?? ''`)
   check('③ updateWidget 实时刷新文字（CW-2）', widgetUpdated === 'CW-2', String(widgetUpdated))
 
   const listed = await ev(`
