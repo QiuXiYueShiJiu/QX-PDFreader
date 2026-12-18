@@ -15,7 +15,7 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, screen, shell } from 'electron'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, promises as fsPromises, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
@@ -370,10 +370,13 @@ app.whenReady().then(async () => {
    *   用户看到应用「未响应」（26B1V01 修复）。现在 execFile 异步，不阻塞 UI。
    */
   setTimeout(() => {
-    /* 旧工作副本 / 旧安装包的清理同样不占首屏（目录扫描可能很慢） */
-    prunePageCopies()
-    pruneUpdatesDir()
+    /*
+     * 旧工作副本 / 旧安装包的清理同样不占首屏。
+     * 20 秒后且全程异步：主进程事件循环不会被目录扫描与 100MB 删除堵住。
+     */
     void (async () => {
+      await prunePageCopies()
+      await pruneUpdatesDir()
       try {
         const removedOrphans = await cleanOrphanUninstallEntries()
         if (removedOrphans.length > 0) {
@@ -385,8 +388,8 @@ app.whenReady().then(async () => {
       } catch (error) {
         crashLog('orphan-uninstall-failed', String(error))
       }
-    })()
-  }, 3000)
+      })()
+  }, 20000)
 })
 }
 
@@ -654,24 +657,32 @@ async function runThumbMode(): Promise<void> {
  * 2.2 起删掉了「回滚到旧版本」，userData/updates 里的旧安装包再没人引用，
  * 每份约 100MB，留着就是白占盘。
  */
-function pruneUpdatesDir(keep = 1): void {
+/**
+ * 清理旧更新包 / 工作副本。
+ *
+ * ★ 改为异步：之前用 readdirSync/statSync/rmSync，在启动后 3 秒集中跑，
+ * 删一份 100MB 安装包或几十份工作副本时会堵住主进程事件循环，
+ * 用户看到的就是「刚开起来短暂无响应」。现在全部走 fs.promises，
+ * 并延后到 20 秒的空闲窗口，首屏和前几次翻页都不与它抢 CPU/IO。
+ */
+async function pruneUpdatesDir(keep = 1): Promise<void> {
   try {
     const dir = join(app.getPath('userData'), 'updates')
     if (!existsSync(dir)) return
-    const files = readdirSync(dir)
+    const files = (await fsPromises.readdir(dir))
       .map((name) => {
         const full = join(dir, name)
-        try {
-          const st = statSync(full)
-          return st.isFile() ? { full, at: st.mtimeMs } : null
-        } catch {
-          return null
-        }
+        return fsPromises
+          .stat(full)
+          .then((st) => (st.isFile() ? { full, at: st.mtimeMs } : null))
+          .catch(() => null)
       })
+    const settled = await Promise.all(files)
+    const sorted = settled
       .filter((item): item is { full: string; at: number } => item !== null)
       .sort((a, b) => b.at - a.at)
-    for (const file of files.slice(keep)) {
-      rmSync(file.full, { force: true })
+    for (const file of sorted.slice(keep)) {
+      await fsPromises.rm(file.full, { force: true })
       crashLog('updates-pruned', basename(file.full))
     }
   } catch (error) {
@@ -679,22 +690,30 @@ function pruneUpdatesDir(keep = 1): void {
   }
 }
 
-/** 清理工作副本目录（userData/pages），只保留最近 keep 份，防止磁盘无限增长。 */
-function prunePageCopies(keep = 12): void {
+/** 异步清理工作副本目录（userData/pages），只保留最近 keep 份。 */
+async function prunePageCopies(keep = 12): Promise<void> {
   try {
     const dir = join(app.getPath('userData'), 'pages')
     if (!existsSync(dir)) return
-    const items = readdirSync(dir)
-      .filter((n) => n.endsWith('.pdf'))
-      .map((n) => {
+    const names = (await fsPromises.readdir(dir)).filter((n) => n.endsWith('.pdf'))
+    const items = await Promise.all(
+      names.map(async (n) => {
         const full = join(dir, n)
-        return { full, at: statSync(full).mtimeMs }
+        try {
+          const st = await fsPromises.stat(full)
+          return { full, at: st.mtimeMs }
+        } catch {
+          return null
+        }
       })
+    )
+    const sorted = items
+      .filter((item): item is { full: string; at: number } => item !== null)
       .sort((x, y) => y.at - x.at)
-    for (const item of items.slice(keep)) {
+    for (const item of sorted.slice(keep)) {
       try {
-        rmSync(item.full, { force: true })
-        rmSync(item.full + '.name', { force: true })
+        await fsPromises.rm(item.full, { force: true })
+        await fsPromises.rm(item.full + '.name', { force: true })
       } catch {
         /* 删不掉就算了，下次启动再试 */
       }
@@ -2565,11 +2584,12 @@ setPdfOpenHandler(async (filePath: string) => {
   await openFileInWindow(filePath)
 })
   /* 缩略图模式不加载插件宿主：它只需要画一页缩略图，起一堆子进程纯属浪费；
-     普通模式延后 900ms 再加载，先让主窗口完成首帧绘制。 */
+     普通模式延后到 2.2 秒：首帧绘制和首次翻页都不与插件子进程抢 CPU/IO，
+     渲染层 3 秒后才来取命令表，不会漏掉插件按钮。 */
   if (!THUMB_MODE && !DETACHED_WINDOW) {
     setTimeout(() => {
       loadPlugins()
-    }, 900)
+    }, 2200)
   }
 
     /**
@@ -2824,6 +2844,8 @@ function registerIpc(): void {
     const before = getSettings()
     if (before.updateAutoCheck === false) return
     if (before.updateNotify === 'never') return
+    /* 自动化测试不联网检查更新：否则模态框随时可能在用例中途弹出，污染手势/点击 */
+    if (TEST_HOOKS) return
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 4000))
     if (!mainWindow || mainWindow.isDestroyed()) return
     /* 延迟的 4 秒里用户可能刚点了「不再通知 / 七天不提醒 / 跳过」，发送前按最新设置再过滤一次 */

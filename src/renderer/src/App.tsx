@@ -20,32 +20,68 @@
  * 便于统一判断「是否正在输入框里打字」而决定要不要拦截按键。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useViewer } from './store'
 import { useDocument, DocumentView } from './components/DocumentView'
 import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { TabBar } from './components/TabBar'
 import { StatusBar, Toolbar } from './components/Toolbar'
-import { SettingsPanel } from './components/SettingsPanel'
 import { RecentFiles } from './components/RecentFiles'
 import { LeftRail } from './components/LeftRail'
 import { RightRail } from './components/RightRail'
 import { DrawToolbar } from './components/DrawToolbar'
 import { BottomDock } from './components/BottomDock'
 import { PasswordPrompt } from './components/PasswordPrompt'
-import { ToolsPanel } from './components/ToolsPanel'
 import { ScreenMask } from './components/ScreenMask'
 import { UpdateDialog } from './components/UpdateDialog'
 import { FeatureTour } from './components/FeatureTour'
 import { DisclaimerToast } from './components/DisclaimerToast'
-import { MarketPanel } from './components/MarketPanel'
-import { PluginStore } from './components/PluginStore'
 import { PluginOverlay } from './components/PluginOverlay'
-import { ComparePane } from './components/ComparePane'
-import { ImageToolsPanel } from './components/ImageToolsPanel'
 import { useDropZone } from './hooks/useDropZone'
 import { exportNow, guardUnsaved, installCloseGuard, registerExporter } from './close-guard'
+
+/**
+ * 懒加载面板的错误边界。
+ *
+ * 面板 chunk 可能因 asar 损坏、杀软隔离或磁盘错误加载失败；没有边界时 React 会
+ * 卸载整棵应用树，用户看到的是白屏。这里把失败限制在面板区域，主体阅读器继续可用。
+ */
+class PanelBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) {
+      return (
+        <div className="panel-boundary" role="alert">
+          <strong>面板加载失败</strong>
+          <span>界面其它部分仍可正常使用。请重新加载应用后重试。</span>
+          <button type="button" onClick={() => window.location.reload()}>
+            重新加载
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+/*
+ * 面板按需加载：工具箱、设置、商店、图片工具和分屏对比默认都不打开，
+ * 但静态 import 会把 @cantoo/pdf-lib 与十几份样式全塞进首屏 chunk，
+ * 冷启动解析/编译这部分 JS 的开销用户每次都要付。
+ * 改成 lazy 后只有真的点开面板才下载并执行对应 chunk。
+ */
+const SettingsPanel = lazy(() => import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })))
+const ToolsPanel = lazy(() => import('./components/ToolsPanel').then((m) => ({ default: m.ToolsPanel })))
+const MarketPanel = lazy(() => import('./components/MarketPanel').then((m) => ({ default: m.MarketPanel })))
+const PluginStore = lazy(() => import('./components/PluginStore').then((m) => ({ default: m.PluginStore })))
+const ComparePane = lazy(() => import('./components/ComparePane').then((m) => ({ default: m.ComparePane })))
+const ImageToolsPanel = lazy(() => import('./components/ImageToolsPanel').then((m) => ({ default: m.ImageToolsPanel })))
 
 /**
  * 应用主界面根组件：组合顶部功能区、左右栏、底部悬浮画笔条、各面板浮层，
@@ -62,6 +98,17 @@ export default function App(): JSX.Element {
 const closeActiveTab = useViewer((s) => s.closeActiveTab)
   const showSettings = useViewer((s) => s.showSettings)
   const showTools = useViewer((s) => s.showTools)
+  const showThemeStore = useViewer((s) => s.showThemeStore)
+  const showPluginStore = useViewer((s) => s.showPluginStore)
+  const showImageTools = useViewer((s) => s.showImageTools)
+  /*
+   * 图片工具内部有 workingUrl / 撤销栈 / 批量任务等本地 state。
+   * 首次打开后才挂载，但关闭时不再卸载 —— 否则关一次面板编辑现场就全丢了。
+   */
+  const [imageToolsEverOpened, setImageToolsEverOpened] = useState(false)
+  useEffect(() => {
+    if (showImageTools) setImageToolsEverOpened(true)
+  }, [showImageTools])
   const toast = useViewer((s) => s.toast)
   const error = useViewer((s) => s.error)
   const loading = useViewer((s) => s.loading)
@@ -123,8 +170,13 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   /* ---------- 初始化 ---------- */
   useEffect(() => {
     void init()
-    /* 启动后即加载已装插件与命令表，不必等用户打开插件商店才出现在工具栏 */
-    void useViewer.getState().loadPlugins()
+    /*
+     * 插件宿主是独立 Node 子进程，扫描清单也要同步读盘。
+     * 延后 3 秒再取命令表：首屏先完成 PDF 解析与第一页绘制，
+     * 避免「刚启动短暂无响应」。主进程在 2.2 秒启动宿主。
+     */
+    const timer = setTimeout(() => void useViewer.getState().loadPlugins(), 3000)
+    return () => clearTimeout(timer)
   }, [init])
 
   /**
@@ -703,7 +755,11 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
             />
           )}
           </div>
-            {compareOpen ? <ComparePane /> : null}
+            {compareOpen ? (
+              <Suspense fallback={null}>
+                <ComparePane />
+              </Suspense>
+            ) : null}
           </div>
         </div>
 
@@ -741,32 +797,32 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
       {/* 版本更新：右下角浮层，自动下载、下完再问装不装 */}
       <UpdateDialog />
       <FeatureTour open={tourOpen} onClose={closeTour} />
-      <MarketPanel />
-      {/* 插件商店：右栏入口打开，与主题商店（设置→外观）分家 */}
-      <PluginStore />
-      {/* 插件界面层：四角悬浮小组件（26B1V03，如右下角时钟） */}
+      {/* 插件界面层：四角悬浮小组件（26B1V03，如右下角时钟）——常驻，由插件数据驱动 */}
       <PluginOverlay />
 
       {/*
-        图片工具（编辑 / 调色 / 滤镜 / 格式转换 / 批量压缩）。
-        自带右下角开关与右侧滑出抽屉，这里只挂载，不传 props。
+        四个面板都按需挂载：关着的时候连 chunk 都不加载。
+        主题商店 / 插件商店 / 图片工具自带遮罩与关闭按钮，开/关由 store 控制。
       */}
-      <ImageToolsPanel />
-
-
-      {/*
-        PDF 工具箱（合并 / 拆分 / 水印 / 压缩 / 加解密 / 图片互转 / Office→PDF）。
-        与设置面板互斥由 store 的 setShowTools / setShowSettings 保证。
-      */}
-      {showTools ? <ToolsPanel onClose={() => setShowTools(false)} /> : null}
-
-      {showSettings ? (
-        <SettingsPanel
-          settings={settings}
-          onChange={onSettingsChange}
-          onClose={() => setShowSettings(false)}
-        />
-      ) : null}
+      <PanelBoundary>
+      <Suspense fallback={null}>
+        {showThemeStore ? <MarketPanel /> : null}
+        {showPluginStore ? <PluginStore /> : null}
+        {imageToolsEverOpened ? <ImageToolsPanel /> : null}
+        {/*
+          PDF 工具箱（合并 / 拆分 / 水印 / 压缩 / 加解密 / 图片互转 / Office→PDF）。
+          与设置面板互斥由 store 的 setShowTools / setShowSettings 保证。
+        */}
+        {showTools ? <ToolsPanel onClose={() => setShowTools(false)} /> : null}
+        {showSettings ? (
+          <SettingsPanel
+            settings={settings}
+            onChange={onSettingsChange}
+            onClose={() => setShowSettings(false)}
+          />
+        ) : null}
+      </Suspense>
+      </PanelBoundary>
 
       {/* 沉浸模式（放映 / 阅读）下的退出入口与提示 */}
       {immersive !== 'none' ? (

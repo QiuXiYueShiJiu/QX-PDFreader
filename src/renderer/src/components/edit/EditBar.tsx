@@ -25,6 +25,8 @@ interface EditBarProps {
   strokeWidth: number
   /** 新画的图形是否带半透明填充（矩形/椭圆） */
   fillOn: boolean
+  /** 新画图形的填充不透明度（5%~80%） */
+  fillAlpha: number
   /** 新画的图形是否用虚线描边（矩形/椭圆/直线/箭头） */
   dashOn: boolean
   /** 有内容改了还没导出：store 里 exportDirty */
@@ -41,6 +43,8 @@ interface EditBarProps {
   onFontSize: (size: number) => void
   onStrokeWidth: (width: number) => void
   onToggleFill: () => void
+  onFillAlpha: (alpha: number) => void
+  onFillAlphaStart: () => void
   onToggleDash: () => void
   onPickImage: () => void
   onDelete: () => void
@@ -128,6 +132,26 @@ export function EditBar(props: EditBarProps): JSX.Element {
         >
           填充
         </button>
+      ) : null}
+
+      {tool === 'rect' || tool === 'ellipse' ? (
+        <div className="edit-bar__group edit-bar__group--alpha" role="group" aria-label="填充透明度">
+          <input
+            type="range"
+            className="ribbon__slider"
+            min={5}
+            max={80}
+            step={1}
+            value={Math.round(props.fillAlpha * 100)}
+            data-tb-id="edit-fill-alpha"
+            aria-label="填充透明度"
+            aria-valuetext={`${Math.round(props.fillAlpha * 100)}%`}
+            title={`填充透明度：${Math.round(props.fillAlpha * 100)}%`}
+            onPointerDown={props.onFillAlphaStart}
+            onChange={(e) => props.onFillAlpha(Number(e.target.value) / 100)}
+          />
+          <output className="ribbon__readout">{Math.round(props.fillAlpha * 100)}%</output>
+        </div>
       ) : null}
 
       {showStroke ? (

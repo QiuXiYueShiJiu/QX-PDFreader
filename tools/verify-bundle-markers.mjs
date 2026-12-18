@@ -78,6 +78,23 @@ function pickLargest(dir, pattern) {
   return hits.length ? join(dir, hits[0].name) : null
 }
 
+/**
+ * 把所有匹配文件的文本拼起来。
+ *
+ * 懒加载重构后，功能标记不再集中在「最大的那个 index-*.js」：
+ *   · index.html 的入口脚本只有十几 KB
+ *   · 视图 / 编辑 / 图片工具分别落在 reader-entry-*.js、ToolsPanel-*.js 等分包
+ *   · CSS 也从单个 index-*.css 拆成 reader-entry-*.css / base-*.css 等
+ * 所以这里的判据改为「入口存在 + 标记在产物分包集合里」，而不是赌某个文件名。
+ */
+function readAll(dir, pattern) {
+  if (!existsSync(dir)) return ''
+  return readdirSync(dir)
+    .filter((name) => pattern.test(name))
+    .map((name) => readText(join(dir, name)))
+    .join('\n')
+}
+
 function hasAll(text, needles) {
   return needles.filter((n) => !text.includes(n))
 }
@@ -141,12 +158,15 @@ if (!existsSync(html)) {
 
 const assets = join(outDir, 'renderer', 'assets')
 
-/* ── ④ 渲染层主包 ───────────────────────────────────────────── */
-const mainChunk = pickLargest(assets, /^index-.*\.js$/)
-if (!mainChunk) {
-  check(false, 'out/renderer/assets/index-*.js 存在')
-} else {
-  report(`out/renderer/assets/${mainChunk.split(/[\\/]/).pop()}`, readText(mainChunk), [
+/* ── ④ 渲染层入口 + 懒分包 ──────────────────────────────────── */
+const entryMatch = readText(html).match(/<script[^>]+src=["']\.\/assets\/([^"']+\.js)["']/)
+check(
+  Boolean(entryMatch) && existsSync(join(assets, entryMatch[1])),
+  'out/renderer/index.html 引用的入口脚本存在',
+  entryMatch ? entryMatch[1] : '没找到 <script src>'
+)
+if (entryMatch) {
+  report('out/renderer/assets/*.js（入口 + 懒分包）', readAll(assets, /\.js$/), [
     'viewmode-single',
     '适应宽度',
     '连续滚动',
@@ -173,17 +193,11 @@ if (!exportChunk) {
   ])
 }
 
-/* ── ⑥ 样式 ─────────────────────────────────────────────────── */
-const cssFile = pickLargest(assets, /^index-.*\.css$/)
-if (!cssFile) {
-  check(false, 'out/renderer/assets/index-*.css 存在')
-} else {
-  report(`out/renderer/assets/${cssFile.split(/[\\/]/).pop()}`, readText(cssFile), [
-    '.tabbar',
-    '.edit-layer',
-    '.edit-bar',
-    'data-theme'
-  ])
+/* ── ⑥ 样式（懒加载后按分包聚合，不再是单个 index-*.css） ──── */
+const cssText = readAll(assets, /\.css$/)
+check(cssText.length > 0, 'out/renderer/assets/*.css 存在')
+if (cssText.length > 0) {
+  report('out/renderer/assets/*.css', cssText, ['.tabbar', '.edit-layer', '.edit-bar', 'data-theme'])
 }
 
 /* ── 汇总 ───────────────────────────────────────────────────── */

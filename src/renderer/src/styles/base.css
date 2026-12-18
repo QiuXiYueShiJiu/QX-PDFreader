@@ -18,6 +18,7 @@
   /* WCAG AA：原 110 122 140 对白底仅 4.35:1，压深到 100 112 130 得 5.02:1 */
   --muted: 100 112 130;
   --border: 216 222 232;
+  --line: var(--border);
   --accent: 47 127 232;
   --accent-fg: 255 255 255;
 
@@ -90,7 +91,7 @@ html[data-theme='sepia'] {
   --surface: 250 246 237;
   --surface-strong: 245 239 226;
   --text: 62 52 38;
-  --muted: 124 110 92;
+  --muted: 110 96 79;
   --border: 214 202 180;
   --accent: 176 118 58;
   --reader-bg: 226 216 196;
@@ -154,7 +155,7 @@ html[data-theme='forest'] {
   --surface: 246 250 246;
   --surface-strong: 238 245 238;
   --text: 42 58 44;
-  --muted: 100 119 102;
+  --muted: 86 105 88;
   --border: 200 214 202;
   /* WCAG AA：原 56 138 92 配白字 4.24:1、配深字 4.28:1 均不达标；压深后白字 5.35:1 */
   --accent: 48 120 78;
@@ -169,9 +170,9 @@ html[data-theme='warm'] {
   --surface: 250 248 243;
   --surface-strong: 243 240 234;
   --text: 58 54 47;
-  --muted: 120 112 101;
+  --muted: 104 96 84;
   --border: 210 204 193;
-  --accent: 170 116 58;
+  --accent: 146 92 38;
   --reader-bg: 228 223 213;
 
   color-scheme: light;
@@ -291,7 +292,7 @@ button,
 
 .icon-btn[aria-pressed='true'] {
   background: rgb(var(--accent) / 0.16);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .icon-btn:disabled {
@@ -311,7 +312,7 @@ html[data-theme='paper'] {
   --surface: 253 251 246;
   --surface-strong: 246 242 234;
   --text: 38 34 28;
-  --muted: 118 110 98;
+  --muted: 104 96 85;
   --border: 214 206 194;
   --accent: 28 78 120;
   --reader-bg: 236 230 220;
@@ -339,7 +340,7 @@ html[data-theme='plum'] {
   --surface: 250 250 248;
   --surface-strong: 242 243 238;
   --text: 44 48 44;
-  --muted: 109 117 109;
+  --muted: 95 103 95;
   --border: 206 210 204;
   --accent: 150 64 108;
   --reader-bg: 228 231 226;
@@ -353,7 +354,7 @@ html[data-theme='glow'] {
   --surface: 255 254 251;
   --surface-strong: 249 248 244;
   --text: 48 46 42;
-  --muted: 120 117 109;
+  --muted: 106 103 95;
   --border: 226 223 216;
   --accent: 96 112 196;
   --reader-bg: 245 244 240;

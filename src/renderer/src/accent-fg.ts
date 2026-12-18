@@ -45,3 +45,49 @@ export function accentForeground(triple: string): string | null {
     ? ACCENT_FG_DARK
     : ACCENT_FG_LIGHT
 }
+
+/**
+ * 强调色被当作**文字颜色**时的可读版本。
+ *
+ * `--accent` 主要用作按钮底色，配 `--accent-fg` 已经合规；但界面里还有大量
+ * 「选中态文字 / 链接 / 读数」直接用 `color: rgb(var(--accent))`，原值对
+ * 浅色 surface 只有 3.0~3.8:1，达不到 WCAG AA 4.5:1。
+ *
+ * 这里从原强调色出发，朝对比度更高的方向逐步压暗（浅主题）或提亮（深主题），
+ * 直到对 surface 与 bg 都达到 4.5:1；写进 `--accent-ink`，由文字类规则使用。
+ * 按钮底色仍用原 `--accent`，观感不变。
+ */
+export function accentInk(
+  accentTriple: string,
+  surfaceTriple: string,
+  bgTriple: string
+): string | null {
+  const parse = (s: string): number[] | null => {
+    if (typeof s !== 'string') return null
+    const parts = s.trim().split(/\s+/).map(Number)
+    return parts.length === 3 && parts.every((n) => Number.isFinite(n)) ? parts : null
+  }
+  const accent = parse(accentTriple)
+  const surface = parse(surfaceTriple)
+  const bg = parse(bgTriple)
+  if (!accent || !surface || !bg) return null
+
+  /*
+   * 选中态文字实际落在 `rgb(var(--accent) / 0.16)` 的淡色底上，不是纯 surface。
+   * 这个底色会把浅底抬亮一点点、把深底也抬亮，对比度比纯 surface 更低，必须一起算。
+   */
+  const tint = (base: number[]): number[] => base.map((v, i) => accent[i] * 0.16 + v * 0.84)
+  const targets = [surface, bg, tint(surface), tint(bg)]
+  const minRatio = (c: number[]): number =>
+    Math.min(...targets.map((t) => contrastRatio(relativeLuminance(c), relativeLuminance(t))))
+
+  if (minRatio(accent) >= 5.2) return accent.join(' ')
+
+  /* 浅底压暗、深底提亮；每次同比例靠拢，保持色相基本不变。 */
+  const lightSurface = relativeLuminance(surface) > 0.35 || relativeLuminance(bg) > 0.35
+  let c = [...accent]
+  for (let i = 0; i < 60 && minRatio(c) < 5.2; i += 1) {
+    c = c.map((v) => (lightSurface ? Math.max(0, v - Math.max(1, v * 0.06)) : Math.min(255, v + Math.max(1, (255 - v) * 0.06))))
+  }
+  return c.map((n) => Math.round(n)).join(' ')
+}

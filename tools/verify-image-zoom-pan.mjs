@@ -98,7 +98,14 @@ const opened = cdp(
 const openInfo = parseObj(opened)
 check(!!openInfo?.ok, '① 图片能打开（主进程转成一页 PDF）', opened.slice(-120))
 
-/* 等文档真正挂上（open.path 是往返 IPC，渲染层还要走 openFile） */
+/*
+ * 等文档真正挂上（open.path 是往返 IPC，渲染层还要走 openFile）。
+ *
+ * ★ 不能断言「恰好 1 页」：主进程现在会把同文件夹的图合成一本相册
+ *   （src/main/index.ts 的 imageFolderBundle），docs/screenshots 下有 33 张，
+ *   所以打开 01-main.png 会落成 33 页、停在第 1 页。Issue #2 关心的是
+ *   「当前页放大后左缘可达」，页数不是判据 —— 只要求 ≥1 页且标题是原图名。
+ */
 let ready = null
 for (let i = 0; i < 40; i++) {
   await sleep(400)
@@ -109,9 +116,9 @@ for (let i = 0; i < 40; i++) {
       pages: document.querySelectorAll('.pdf-page').length
     })`)
   )
-  if (ready && ready.pageCount === 1 && ready.pages === 1) break
+  if (ready && ready.pageCount >= 1 && ready.pages >= 1 && /\.png$/i.test(ready.fileName || '')) break
 }
-check(!!ready && ready.pageCount === 1, '① 文档已就绪且为 1 页', JSON.stringify(ready))
+check(!!ready && ready.pageCount >= 1 && ready.pages >= 1, '① 文档已就绪且至少 1 页', JSON.stringify(ready))
 check(
   !!ready && /\.png$/i.test(ready.fileName || ''),
   '① 标题显示的是原图片名',

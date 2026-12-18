@@ -358,6 +358,30 @@
   font-weight: 600;
 }
 
+/* 填充透明度：复用功能区滑杆，读数定宽避免拖动时整条编辑条跳动 */
+.edit-bar__group--alpha .ribbon__slider {
+  width: 72px;
+}
+
+.edit-bar__group--alpha .ribbon__readout {
+  min-width: 30px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .edit-bar__group--alpha .ribbon__slider::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -10px;
+  }
+
+  .edit-bar__group--alpha .ribbon__slider::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+  }
+}
+
 .edit-bar__color {
   width: 32px;
   height: 32px;

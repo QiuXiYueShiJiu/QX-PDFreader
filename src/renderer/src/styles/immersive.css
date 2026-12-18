@@ -59,7 +59,7 @@
 
 .statusbar__mode-btn:hover {
   border-color: rgb(var(--accent));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .statusbar__mode-btn.is-active {

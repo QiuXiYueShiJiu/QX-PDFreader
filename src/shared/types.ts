@@ -161,6 +161,13 @@ export interface ReaderSettings {
   /** 是否启用键盘快捷键 */
   enableShortcuts: boolean
   /**
+   * 下一笔的默认不透明度（0.2~1，默认 0.92）。
+   * 落笔时写进每笔自己的 payload；已有笔迹不受滑杆影响，导出逐笔还原。
+   */
+  penOpacity: number
+  /** 新画矩形/椭圆的填充不透明度（0.05~0.8，默认 0.22） */
+  shapeFillAlpha: number
+  /**
    * 要由秋夕接管的文件后缀（小写、带点，如 ['.pdf', '.png']）。
    *
    * 勾了就写 HKCU\Software\Classes 并清掉该后缀的 UserChoice，

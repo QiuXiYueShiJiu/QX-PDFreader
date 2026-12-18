@@ -21,7 +21,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { Eraser, Hand, Pencil } from 'lucide-react'
+import { Droplets, Eraser, Hand, Pencil } from 'lucide-react'
 import { useViewer } from '../store'
 import { PEN_COLORS } from './pen-colors'
 import { SlideToClear } from './SlideToClear'
@@ -42,6 +42,16 @@ const WIDTH_MAX = 16
 const WIDTH_STEP = 0.5
 
 /**
+ * 画笔透明度滑杆。
+ *
+ * 语义是「下一笔用什么透明度」：落笔时写进该笔迹自己的 payload，
+ * 只影响之后画出的笔，不会回改已经画好的笔。
+ */
+const OPACITY_MIN = 20
+const OPACITY_MAX = 100
+const OPACITY_STEP = 2
+
+/**
  * 底部悬浮画笔条根组件。
  * 包含漫游/画笔/橡皮切换、六色调色盘、粗细（或橡皮大小）滑块与滑动清屏；
  * 任一设置面板打开时通过 data-hidden 隐藏，避免遮挡面板内容。
@@ -50,6 +60,7 @@ export function BottomDock(): JSX.Element {
   const drawMode = useViewer((s) => s.drawMode)
   const drawColor = useViewer((s) => s.drawColor)
   const drawWidth = useViewer((s) => s.drawWidth)
+  const drawOpacity = useViewer((s) => s.drawOpacity)
   const eraserMode = useViewer((s) => s.eraserMode)
   const eraserSize = useViewer((s) => s.eraserSize)
   const editTool = useViewer((s) => s.editTool)
@@ -57,6 +68,7 @@ export function BottomDock(): JSX.Element {
 
   const setDrawColor = useViewer((s) => s.setDrawColor)
   const setDrawWidth = useViewer((s) => s.setDrawWidth)
+  const setDrawOpacity = useViewer((s) => s.setDrawOpacity)
   const setDrawMode = useViewer((s) => s.setDrawMode)
   const setEraserMode = useViewer((s) => s.setEraserMode)
   const setEraserSize = useViewer((s) => s.setEraserSize)
@@ -222,6 +234,31 @@ export function BottomDock(): JSX.Element {
             <output className="ribbon__readout">{drawWidth}</output>
           </div>
         )}
+      </div>
+
+      <span className="dock__divider" aria-hidden="true" />
+
+      {/*
+        透明度独立成组：每笔落盘自己的值，改这里不会回改已有笔迹。
+        橡皮态真禁用（不是只用 CSS 变淡），键盘也不会误触。
+      */}
+      <div className="dock__group dock__group--opacity" data-dock-group="opacity">
+        <Droplets size={15} aria-hidden="true" />
+        <input
+          type="range"
+          className="ribbon__slider"
+          min={OPACITY_MIN}
+          max={OPACITY_MAX}
+          step={OPACITY_STEP}
+          value={Math.round(drawOpacity * 100)}
+          onChange={(e) => setDrawOpacity(Number(e.target.value) / 100)}
+          disabled={eraserMode || !drawMode}
+          data-tb-id="pen-opacity"
+          aria-label="画笔透明度"
+          aria-valuetext={`${Math.round(drawOpacity * 100)}%，只影响之后新画的笔迹`}
+          title={`画笔透明度：${Math.round(drawOpacity * 100)}%（只影响之后新画的笔迹）`}
+        />
+        <output className="ribbon__readout">{Math.round(drawOpacity * 100)}%</output>
       </div>
 
       <span className="dock__divider" aria-hidden="true" />

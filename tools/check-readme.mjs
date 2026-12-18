@@ -36,10 +36,10 @@ const buildVersion = String(pkg.buildVersion ?? '')
 const semver = String(pkg.version ?? '')
 
 /* ① 版本号 */
-const badge = (readme.match(/version-([\d.]+)-/) || [])[1] ?? ''
+const badge = (readme.match(/version-([A-Za-z0-9.]+)-/) || [])[1] ?? ''
 check('① README 徽章版本 = package.json buildVersion', badge === buildVersion, `徽章 ${badge || '无'} / buildVersion ${buildVersion}`)
 
-const installerNames = [...new Set([...readme.matchAll(/秋夕-PDF阅读器-([\d.]+)-安装程序\.exe/g)].map((m) => m[1]))]
+const installerNames = [...new Set([...readme.matchAll(/QX-PDFreader-([A-Za-z0-9.]+)-setup\.exe/g)].map((m) => m[1]))]
 check('① 安装包文件名里的版本一致', installerNames.every((v) => v === buildVersion), `出现 ${installerNames.join(', ') || '无'}`)
 
 check('① README 含 semver 行（vX.Y.Z）', readme.includes(`v${semver}`) || readme.includes(buildVersion), `semver ${semver}`)

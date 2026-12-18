@@ -74,7 +74,7 @@
 
 .market__ghost:hover {
   border-color: rgb(var(--accent));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 /*
@@ -234,5 +234,5 @@
 }
 .market__badge--soft {
   background: rgb(var(--accent) / 0.16);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }

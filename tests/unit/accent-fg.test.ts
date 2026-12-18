@@ -9,6 +9,7 @@ import {
   ACCENT_FG_DARK,
   ACCENT_FG_LIGHT,
   accentForeground,
+  accentInk,
   contrastRatio,
   relativeLuminance
 } from '../../src/renderer/src/accent-fg.ts'
@@ -45,7 +46,7 @@ test('修复后所有内置主题的强调色前景都达到 WCAG AA 4.5:1', () 
     metro: '0 120 212',
     night: '112 158 255',
     forest: '48 120 78',
-    warm: '170 116 58',
+    warm: '146 92 38',
     contrast: '255 196 64'
   }
   const fgLum = (s: string): number =>
@@ -68,4 +69,28 @@ test('修复后所有内置主题的强调色前景都达到 WCAG AA 4.5:1', () 
 
 test('用户自定义浅色强调色自动切成深字', () => {
   assert.equal(accentForeground('250 240 120'), ACCENT_FG_DARK)
+})
+
+test('强调色当文字用时按底色自动压暗/提亮到 AA', () => {
+  const lightSurface = '255 255 255'
+  const lightBg = '243 244 247'
+  const darkSurface = '30 34 43'
+  const darkBg = '22 25 32'
+  const cases: Array<[string, string, string]> = [
+    ['42 111 212', lightSurface, lightBg],
+    ['146 92 38', '250 248 243', '236 233 227'],
+    ['60 100 220', '255 255 255', '233 239 250'],
+    ['88 160 255', darkSurface, darkBg],
+    ['86 190 214', '22 32 52', '14 22 38']
+  ]
+  for (const [accent, surface, bg] of cases) {
+    const ink = accentInk(accent, surface, bg)
+    assert.ok(ink, `${accent} 应返回可读文字色`)
+    const c = ink.split(' ').map(Number)
+    const lum = relativeLuminance(c)
+    const sLum = relativeLuminance(surface.split(' ').map(Number))
+    const bLum = relativeLuminance(bg.split(' ').map(Number))
+    assert.ok(contrastRatio(lum, sLum) >= 4.5, `${accent} → ${ink} 对 surface 仅 ${contrastRatio(lum, sLum).toFixed(2)}:1`)
+    assert.ok(contrastRatio(lum, bLum) >= 4.5, `${accent} → ${ink} 对 bg 仅 ${contrastRatio(lum, bLum).toFixed(2)}:1`)
+  }
 })

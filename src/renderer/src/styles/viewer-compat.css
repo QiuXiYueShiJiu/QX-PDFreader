@@ -268,7 +268,7 @@
 
 .tb[aria-pressed='true'] {
   background: rgb(var(--accent) / 0.16);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .tb:disabled {
@@ -372,7 +372,7 @@
 
 .sidebar__tab[aria-selected='true'] {
   background: rgb(var(--accent) / 0.14);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .sidebar__body {
@@ -497,7 +497,7 @@
 
 .outline__label:hover {
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .search-panel {
@@ -549,7 +549,7 @@
 }
 
 .search-hit__page {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-size: 0.78em;
   font-weight: 600;
 }

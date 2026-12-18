@@ -33,9 +33,9 @@ html[data-theme='glass'] {
   --surface: 255 255 255;
   --surface-strong: 246 249 255;
   --text: 22 30 46;
-  --muted: 104 118 142;
+  --muted: 88 102 126;
   --border: 213 223 242;
-  --accent: 84 126 255;
+  --accent: 60 100 220;
   --reader-bg: 240 245 253;
 
   color-scheme: light;
