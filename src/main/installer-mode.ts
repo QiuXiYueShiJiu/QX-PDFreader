@@ -19,7 +19,7 @@
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { copyFile, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
 import { dirname, join, normalize, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -35,6 +35,7 @@ import {
   UNINSTALL_KEY_HKCU,
   buildRegFile,
   buildRegistryPsScript,
+  buildSelfDeleteVbs,
   buildShortcutPsScript,
   buildUninstallValues,
   encodePowerShell,
@@ -673,29 +674,30 @@ function userDataCandidates(): string[] {
 
 /**
  * 卸载后延迟删除安装目录：当前卸载器（以及 Uninstall.exe 启动器）正在运行，不能当场删自己。
- * 由 cmd 反复尝试 rmdir，避开进程退出收尾与安全软件短暂占用。
+ *
+ * 26B1V08：改用 `wscript.exe //B` 无窗口运行临时 .vbs 脚本每秒重试删除，
+ * 最多 60 次，目录消失后脚本自行退出并删除自身；不再调用 cmd / ping，
+ * 彻底消除旧版卸载后连续弹出命令行黑框执行 ping 的问题。
  */
 function scheduleSelfDelete(installDir: string): void {
   if (process.platform !== 'win32') return
   const dir = installDir.replace(/"/g, '')
-  /*
-   * 当前卸载器自己就跑在安装目录里，必须先等它退出再删。
-   * 旧实现只试两次（约 5 秒），碰到大目录删除慢或安全软件占用就留下半个目录；
-   * 现在每秒重试一次，最多 20 次，目录已消失后 rmdir 立即返回。
-   */
-  const attempts = Array.from({ length: 20 }, () => `ping 127.0.0.1 -n 2 >nul & rmdir /s /q "${dir}" 2>nul`)
-  const cmd = attempts.join(' & ')
+  if (!dir) return
+  const scriptPath = join(app.getPath('temp'), `qx-self-delete-${process.pid}-${Date.now()}.vbs`)
   try {
-    const child = spawn(systemExe('cmd.exe'), ['/d', '/s', '/c', cmd], {
+    /* UTF-16LE + BOM：安装目录可能含中文，wscript 需要 Unicode 才能正确读到路径 */
+    writeFileSync(scriptPath, `\ufeff${buildSelfDeleteVbs(dir)}`, 'utf16le')
+    const child = spawn(systemExe('wscript.exe'), ['//B', '//Nologo', scriptPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
       cwd: app.getPath('temp')
     })
-    child.once('error', (error) => ilog(`延迟删除命令启动失败：${errText(error)}`))
+    child.once('error', (error) => ilog(`延迟删除脚本启动失败：${errText(error)}`))
     child.unref()
+    ilog(`已安排无窗口延迟删除：${dir}`)
   } catch (error) {
-    ilog(`延迟删除命令异常：${errText(error)}`)
+    ilog(`延迟删除脚本创建失败：${errText(error)}`)
   }
 }
 

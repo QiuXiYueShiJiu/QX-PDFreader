@@ -21,6 +21,7 @@ import {
   UNINSTALL_KEY_HKCU,
   buildRegFile,
   buildRegistryPsScript,
+  buildSelfDeleteVbs,
   buildShortcutPsScript,
   buildUninstallValues,
   encodePowerShell,
@@ -134,4 +135,13 @@ test('有独立卸载启动器时 UninstallString 指向 Uninstall.exe（自带�
   assert.ok(!byName.UninstallString.value.includes('--uninstall'))
   /* 展示图标仍指向主程序，设置里显示的是应用自己的图标 */
   assert.equal(byName.DisplayIcon.value, `${SAMPLE.installedExe},0`)
+})
+
+test('卸载后延迟删除使用无窗口 wscript（不再含 cmd / ping / rmdir）', () => {
+  const vbs = buildSelfDeleteVbs('C:\\Program Files\\QXClass\\PDFreader')
+  assert.match(vbs, /Scripting\.FileSystemObject/)
+  assert.match(vbs, /DeleteFolder folder, True/)
+  assert.match(vbs, /WScript\.Sleep 1000/)
+  assert.match(vbs, /folder = "C:\\Program Files\\QXClass\\PDFreader"/)
+  assert.ok(!/ping|cmd\.exe|rmdir/i.test(vbs))
 })

@@ -227,3 +227,32 @@ export function installDirUninstallerPath(installDir: string): string {
 export function startMenuLinkName(): string {
   return `${APP_NAME}.lnk`
 }
+
+
+/**
+ * 生成卸载后延迟删除安装目录的 VBScript（26B1V08）。
+ *
+ * 旧实现用 `cmd.exe /c ping ... & rmdir ...` 重试 20 次：既是控制台程序，
+ * 又会留下持续几十秒的命令行窗口（用户看到的就是卸载后不停弹黑框执行 ping）。
+ * 现在改由 `wscript.exe //B` 无窗口运行这段脚本：
+ *   · 目录还在就尝试删除，删不掉等 1 秒重试，最多 60 次；
+ *   · 目录消失（或本来就没了）立刻结束，并删除脚本自身；
+ *   · 绝不再调用 cmd / ping，也不产生任何可见窗口或任务栏图标。
+ */
+export function buildSelfDeleteVbs(installDir: string): string {
+  const safePath = installDir.replace(/[\r\n\0]/g, '').replace(/"/g, '""')
+  return (
+    'Option Explicit\r\n' +
+    'On Error Resume Next\r\n' +
+    'Dim fso, folder, i\r\n' +
+    'Set fso = CreateObject("Scripting.FileSystemObject")\r\n' +
+    `folder = "${safePath}"\r\n` +
+    'For i = 1 To 60\r\n' +
+    '  If Not fso.FolderExists(folder) Then Exit For\r\n' +
+    '  fso.DeleteFolder folder, True\r\n' +
+    '  If Not fso.FolderExists(folder) Then Exit For\r\n' +
+    '  WScript.Sleep 1000\r\n' +
+    'Next\r\n' +
+    'fso.DeleteFile WScript.ScriptFullName, True\r\n'
+  )
+}
