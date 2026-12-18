@@ -529,6 +529,11 @@ function paintNoteOrInk(ctx: CanvasRenderingContext2D, item: Annotation): void {
 
   if (ink.points.length < 2) return
   ctx.save()
+  /*
+   * ★ 每笔独立透明度：值来自这条笔迹自己的 payload，不是全局 CSS。
+   * 只放在墨迹分支内；上面的纯便签方块仍是 100% 不透明。
+   */
+  ctx.globalAlpha = ink.opacity
   ctx.strokeStyle = ink.color
   ctx.lineWidth = Math.max(0.5, ink.width) * EXPORT_SCALE
   ctx.lineCap = 'round'

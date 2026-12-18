@@ -61,7 +61,7 @@
 .tools-nav__item[aria-current='true'] {
   background: rgb(var(--accent) / 0.12);
   border-left-color: rgb(var(--accent));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 600;
 }
 
@@ -187,7 +187,7 @@
   height: 1.7rem;
   border-radius: var(--radius-xs, 4px);
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .tools-home__label {
@@ -419,12 +419,12 @@
 
 .tools-busy__pct {
   margin-left: auto;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-variant-numeric: tabular-nums;
 }
 
 .tools-spin {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   animation: tools-spin 1s linear infinite;
 }
 
@@ -764,7 +764,7 @@
   top: 1px;
   font-size: 0.62rem;
   line-height: 1.2;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   white-space: nowrap;
   max-width: 100%;
   overflow: hidden;
@@ -846,7 +846,7 @@
 
 .compare-list__page {
   flex: none;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 600;
 }
 
@@ -896,7 +896,7 @@
 
 .sb-btn.is-active {
   border-color: rgb(var(--accent));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: rgb(var(--accent) / 0.12);
 }
 

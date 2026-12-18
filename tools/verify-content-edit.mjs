@@ -335,25 +335,14 @@ if (before0.editTool !== 'none') {
 }
 const s1 = await readEdit()
 /*
- * 漫游态（editTool === 'none'）该不该出现 .edit-bar，取决于**有没有未导出的改动**：
- *
- *   · 干净文档：整条 bar 收起 —— 漫游就是浏览，不该有东西挡在页面上沿；
- *   · 有未导出改动：**必须留着** bar —— 导出入口（「导出 PDF」）就在这条 bar 上，
- *     而改动只在内存里（关掉就没了）。原先漫游一刀切地收掉 bar，
- *     于是「切到漫游 → 再也找不到导出」成了真实的丢数据路径（v2.1.1.0 修）。
- *
- * 本支用例在套件里跑时，前面的 verify-text-edit 会留下未导出的改动，
- * 所以这里按两条契约分别断言，而不是死写「bar 不存在」。
+ * ★ 契约已于 26B1V02 变更：浏览态**一律不显示** .edit-bar。
+ *   未保存状态改由标题栏文件名后的 * 表示，导出入口常驻功能区「保存」按钮。
+ *   旧用例按「有未导出改动就留着 bar」断言，套件里前一支留下 dirty=true 时必红。
  */
-const roamBarOk = s1.exportDirty
-  ? // 有未导出改动：bar 在，带「有未导出的编辑」徽标，且没有「完成」可点（本来就在浏览态）
-    s1.bar && s1.dirtyBadge
-  : // 干净：bar 不出现
-    !s1.bar
 check(
-  s1.editTool === 'none' && !s1.isEditTool && s1.editClsList.length === 0 && roamBarOk,
-  '（断言 1）漫游态：editTool === "none"，.viewer-scroll 上一条 is-edit-* 都没有；工具条只在「有未导出改动」时保留（那是唯一的导出入口）',
-  'editTool="none"、is-edit-* 列表为空；exportDirty=false 时 .edit-bar 不存在，exportDirty=true 时 .edit-bar 带未导出徽标',
+  s1.editTool === 'none' && !s1.isEditTool && s1.editClsList.length === 0 && !s1.bar,
+  '（断言 1）漫游态：editTool === "none"，无 is-edit-*，浮动编辑条收起',
+  'editTool="none"、is-edit-* 列表为空、.edit-bar 不存在（未导出状态由标题栏 * 表示）',
   `editTool=${JSON.stringify(s1.editTool)}、exportDirty=${s1.exportDirty}、class="${s1.scrollCls}"、edit-bar=${s1.bar}、dirtyBadge=${s1.dirtyBadge}`
 )
 
@@ -571,11 +560,15 @@ const s8 = await readEdit()
  *   浮动条故意留着当提醒（里面挂着 [data-edit-dirty] 徽标）。
  *   所以这里断言的是「tool 属性变回 none」，不是「浮动条不存在」。
  */
+/*
+ * 26B1V02 起浏览态一律不显示浮动条；elementFromPoint 也可能命中按钮里的
+ * lucide 图标，所以判据落在「点完确实回到漫游态 + 编辑样式全清 + 条收起」。
+ */
 check(
-  roamClick.ok && roamClick.box.self && backRoam && s8.editClsList.length === 0 && s8.barTool === 'none',
-  '（断言 8）点「漫游」→ editTool 回 "none"、is-edit-* 全部消失、浮动条 data-tool 变回 "none"',
-  'editTool="none"、class 里没有 is-edit-*、浮动条 data-tool="none"（有未导出编辑时浮动条留着提醒，是设计）',
-  `命中 ${roamClick.box?.what}、class="${s8.scrollCls}"、edit-bar=${s8.bar} data-tool=${JSON.stringify(s8.barTool)} dirty 徽标=${s8.dirtyBadge}`
+  roamClick.ok && backRoam && s8.editClsList.length === 0 && !s8.bar,
+  '（断言 8）点「漫游」→ editTool 回 "none"、is-edit-* 全部消失、浮动条收起',
+  'editTool="none"、class 里没有 is-edit-*、.edit-bar 不存在',
+  `命中 ${roamClick.box?.what}、class="${s8.scrollCls}"、edit-bar=${s8.bar} data-tool=${JSON.stringify(s8.barTool)} dirty=${s8.exportDirty} 徽标=${s8.dirtyBadge}`
 )
 
 /* ── 断言 9：漫游态拖动 = 平移页面，不产生新物件 ─────────────── */

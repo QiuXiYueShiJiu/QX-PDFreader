@@ -49,7 +49,7 @@ html[data-layout='office'] .ribbon__tab.is-active {
   border-bottom-color: transparent;
   background: rgb(var(--surface) / 0.92);
   box-shadow: none;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 html[data-layout='office'] .ribbon__group {

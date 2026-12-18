@@ -463,7 +463,7 @@
 }
 
 .statusbar__loading {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .statusbar__item {
@@ -516,7 +516,7 @@
 .text-btn {
   padding: 3px 8px;
   border-radius: 5px;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 600;
 }
 
@@ -741,13 +741,13 @@
 
 .annotations-chip:hover {
   border-color: rgb(var(--accent) / 0.5);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .annotations-chip[aria-pressed='true'] {
   border-color: rgb(var(--accent));
   background: rgb(var(--accent) / 0.16);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 600;
 }
 
@@ -788,7 +788,7 @@
   background:
     linear-gradient(rgb(var(--accent) / 0.12), rgb(var(--accent) / 0.12)),
     rgb(var(--surface));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .annotations-group__count {
@@ -1460,7 +1460,7 @@
 }
 
 .sb-about__author strong {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 700;
   /* 作者名稍微加宽字距，视觉上更像署名 */
   letter-spacing: 0.02em;

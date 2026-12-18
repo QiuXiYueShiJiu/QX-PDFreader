@@ -28,6 +28,12 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
 import type { Annotation } from '@shared/types'
+import {
+  clampStrokeOpacity,
+  decodeStroke,
+  LEGACY_STROKE_OPACITY
+} from '@shared/stroke-codec'
+import type { StrokePoint } from '@shared/stroke-codec'
 
 /* ============================================================
  * 常量
@@ -38,95 +44,28 @@ import type { Annotation } from '@shared/types'
  * 数据结构
  * ============================================================ */
 
-export interface StrokePoint {
-  x: number
-  y: number
-  /** 采样时间戳（毫秒），用于按速度估算笔锋 */
-  t: number
-  /** 压力 0~1；鼠标与手指恒为 0，绘制时由速度推算 */
-  p: number
-}
-
 export interface StrokeShape {
   id: string
   points: StrokePoint[]
   color: string
   width: number
+  /** 这一笔自己的不透明度（0.2~1），不随其它笔变化 */
+  opacity: number
 }
 
-/* ============================================================
- * 编解码
- * ============================================================ */
-
-export interface StrokePayload {
-  v: number
-  w?: number
-  /** 压缩存储：[x, y, t, p] 四元组 */
-  d: number[][]
-}
-
-/** 笔迹序列化格式版本与固定前缀（解析时先识别前缀再按版本解码）。 */
-export const STROKE_VERSION = 2
-export const STROKE_PREFIX = '[笔迹]'
-
-/** 编码成紧凑 JSON。x/y 保留一位小数已足够精确，体积能省三成左右。 */
-export function encodeStroke(points: StrokePoint[], width: number): string {
-  const d = points.map((p) => [
-    Math.round(p.x * 10) / 10,
-    Math.round(p.y * 10) / 10,
-    Math.round(p.t),
-    Math.round(p.p * 100) / 100
-  ])
-  const payload: StrokePayload = { v: STROKE_VERSION, w: width, d }
-  return STROKE_PREFIX + JSON.stringify(payload)
-}
-
-/**
- * 解析笔迹。
- *
- * 同时兼容两代格式，老数据不能丢：
- *   v2（当前）：{ v: 2, w, d: [[x,y,t,p],…] }
- *   v1（早期）：{ points: [{x,y},…], width }
+/*
+ * 编解码是纯函数，放在 shared 供单测直接 import。
+ * 这里继续 re-export，保持 tools/verify-*.mjs 与既有调用方不变。
  */
-export function decodeStroke(quote: string): { points: StrokePoint[]; width: number } | null {
-  if (!quote?.startsWith(STROKE_PREFIX)) return null
-  try {
-    const raw = JSON.parse(quote.slice(STROKE_PREFIX.length)) as Record<string, unknown>
-
-    if (Array.isArray(raw.d)) {
-      const points: StrokePoint[] = []
-      for (const item of raw.d as number[][]) {
-        if (!Array.isArray(item) || item.length < 2) continue
-        points.push({
-          x: Number(item[0]) || 0,
-          y: Number(item[1]) || 0,
-          t: Number(item[2]) || points.length * 16,
-          p: typeof item[3] === 'number' ? item[3] : 0
-        })
-      }
-      if (points.length < 2) return null
-      return { points, width: typeof raw.w === 'number' ? raw.w : 3 }
-    }
-
-    if (Array.isArray(raw.points)) {
-      const points: StrokePoint[] = []
-      for (const item of raw.points as Array<{ x: number; y: number }>) {
-        points.push({
-          x: Number(item.x) || 0,
-          y: Number(item.y) || 0,
-          t: points.length * 16,
-          p: 0
-        })
-      }
-      if (points.length < 2) return null
-      return { points, width: typeof raw.width === 'number' ? raw.width : 3 }
-    }
-
-    return null
-  } catch {
-    return null
-  }
-}
+export {
+  STROKE_PREFIX,
+  STROKE_VERSION,
+  LEGACY_STROKE_OPACITY,
+  clampStrokeOpacity,
+  decodeStroke,
+  encodeStroke
+} from '@shared/stroke-codec'
+export type { StrokePayload, StrokePoint } from '@shared/stroke-codec'
 
 /* ============================================================
  * 笔锋计算
@@ -211,7 +150,8 @@ function paintStroke(
   ctx: CanvasRenderingContext2D,
   points: StrokePoint[],
   width: number,
-  color: string
+  color: string,
+  opacity: number = LEGACY_STROKE_OPACITY
 ): void {
   if (points.length < 2) return
 
@@ -291,6 +231,12 @@ function paintStroke(
   }
 
   /* ---------- ③ 组成闭合多边形并一次填充 ---------- */
+  /*
+   * 每笔自己的 globalAlpha。一次 fill 内部不会自叠；两笔交叠处按正常
+   * 半透明合成变深 —— 这正是「每笔独立透明度」的预期观感。
+   */
+  ctx.save()
+  ctx.globalAlpha = clampStrokeOpacity(opacity)
   ctx.fillStyle = color
   ctx.beginPath()
 
@@ -321,6 +267,7 @@ function paintStroke(
 
   ctx.closePath()
   ctx.fill()
+  ctx.restore()
 }
 
 /**
@@ -404,7 +351,8 @@ export function toStrokeShape(item: Annotation): StrokeShape | null {
     id: item.id,
     points: decoded.points,
     color: item.color,
-    width: decoded.width
+    width: decoded.width,
+    opacity: decoded.opacity
   }
 }
 
@@ -612,9 +560,10 @@ export interface PreviewInkHandle {
 export const PreviewInk = forwardRef<
   PreviewInkHandle,
   {
-    /** 起笔时的颜色与粗细；同一笔期间不会变 */
+    /** 起笔时的颜色、粗细与透明度；同一笔期间不会变 */
     color: string
     width: number
+    opacity: number
     /**
      * 该笔迹所属页面左上角在 .viewer-pages 坐标系里的偏移。
      *
@@ -641,6 +590,7 @@ export const PreviewInk = forwardRef<
   {
     color,
     width,
+    opacity,
     offsetX,
     offsetY,
     baseWidth,
@@ -688,8 +638,8 @@ export const PreviewInk = forwardRef<
     // 与成品同一个变换系数：位图像素 / 页面原始单位
     const s = baseWidth > 0 ? bitmapW / baseWidth : 1
     ctx.setTransform(s, 0, 0, s, 0, 0)
-    paintStroke(ctx, pointsRef.current, width, color)
-  }, [bitmapW, bitmapH, baseWidth, width, color])
+    paintStroke(ctx, pointsRef.current, width, color, opacity)
+  }, [bitmapW, bitmapH, baseWidth, width, color, opacity])
 
   /** 安排到下一帧重绘（同一帧内多次 drawMore 只画一次，且原地追加点不复制数组） */
   const scheduleRedraw = useCallback((): void => {
@@ -931,7 +881,7 @@ export function InkCanvas({
     if (canAppend) {
       ctx.setTransform(s, 0, 0, s, 0, 0)
       for (let i = prev.ids.length; i < strokes.length; i++) {
-        paintStroke(ctx, strokes[i].points, strokes[i].width, strokes[i].color)
+        paintStroke(ctx, strokes[i].points, strokes[i].width, strokes[i].color, strokes[i].opacity)
       }
     } else {
       ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -944,7 +894,7 @@ export function InkCanvas({
        * 看起来像脏点。整层透明度由 CSS 统一给（见 ink.css）。
        */
       for (const stroke of strokes) {
-        paintStroke(ctx, stroke.points, stroke.width, stroke.color)
+        paintStroke(ctx, stroke.points, stroke.width, stroke.color, stroke.opacity)
       }
     }
 

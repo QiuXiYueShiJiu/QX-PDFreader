@@ -11,7 +11,7 @@
 
 import { create } from 'zustand'
 import { normalizeMarketList } from './market-validate'
-import { accentForeground } from './accent-fg'
+import { accentForeground, accentInk } from './accent-fg'
 import {
   CONTENT_ANNOTATION_TYPES,
   type Annotation,
@@ -315,6 +315,8 @@ interface ViewerState {
   pluginCommands: PluginCommandLike[]
   /** 安装/卸载进行中，按钮转圈防连点 */
   pluginBusy: boolean
+  /** 本次会话是否已读并确认插件风险告知（两条安装路径共用） */
+  pluginRiskAck: boolean
   /** 插件操作结果提示（成功/失败文案） */
   pluginNote: string
   /** 还留着的旧安装包（回滚用） */
@@ -398,6 +400,14 @@ interface ViewerState {
   drawColor: string
   drawWidth: number
   /**
+   * 新笔迹的独立透明度（0.2~1）。
+   * ★ 每笔一次快照写进笔迹 payload；这里只是「下一笔用什么值」，
+   *   改它不会回改已有笔迹，也不需要写任何 CSS 整层变量。
+   */
+  drawOpacity: number
+  /** 新图形填充的独立透明度（0.05~0.8） */
+  shapeFillAlpha: number
+  /**
    * 橡皮模式：手绘时点中已有笔迹即擦除该条。
    *
    * 与「撤销」的区别：撤销只能回退最后一笔，橡皮可以精确删掉任意一笔。
@@ -427,7 +437,7 @@ interface ViewerState {
    *   再从**进入那支笔**的槽位恢复。
    *   两个槽位互相独立，因此画笔的红色细线不会被橡皮改掉。
    */
-  penMemory: { color: string; width: number }
+  penMemory: { color: string; width: number; opacity: number }
   /** 橡皮的设置记忆（只有大小） */
   eraserMemory: { size: number }
   /**
@@ -539,6 +549,8 @@ interface ViewerState {
   setPluginEnabled: (pluginId: string, enabled: boolean) => Promise<void>
   /** 清掉插件提示 */
   clearPluginNote: () => void
+  /** 用户已读插件风险告知；两条安装路径都要求先确认 */
+  setPluginRiskAck: (ack: boolean) => void
   /** 刷新可回滚版本列表 */
   /** 回滚到指定版本 */
   /** 打开分屏对比（可带路径） */
@@ -619,6 +631,10 @@ interface ViewerState {
    * 混在一起会让「备注」和「内容」两处写入互相覆盖。
    */
   updateAnnotation: (id: string, patch: Partial<Annotation>) => Promise<void>
+  /** 连续滑杆改已有物件：不压历史栈，避免一次拖动塞满撤销栈 */
+  updateAnnotationLive: (id: string, patch: Partial<Annotation>) => void
+  /** 连续滑杆拖动开始前压一次历史，整段拖动只占一步撤销 */
+  beginAnnotationEdit: () => void
   clearAnnotations: () => Promise<void>
 
   /* ---------- 导出为 PDF ---------- */
@@ -637,6 +653,10 @@ interface ViewerState {
   setDrawMode: (on: boolean) => void
   setDrawColor: (color: string) => void
   setDrawWidth: (width: number) => void
+  /** 设置下一笔的透明度；只影响之后画出的笔迹 */
+  setDrawOpacity: (opacity: number) => void
+  /** 设置新图形的填充透明度 */
+  setShapeFillAlpha: (alpha: number) => void
   setEraserMode: (on: boolean) => void
   setEraserSize: (size: number) => void
   /**
@@ -736,6 +756,23 @@ const scheduleAnnoSave = (filePath: string, list: Annotation[]): void => {
   }, 600)
 }
 
+/*
+ * 滑杆拖动时每帧都会 setState；磁盘写入合并到 250ms 后一次，
+ * 避免「拖动透明度 → 每帧同步写 settings.json」把主进程拖住。
+ */
+let settingsSaveTimer: ReturnType<typeof setTimeout> | null = null
+let settingsSavePatch: Partial<ReaderSettings> = {}
+const scheduleSettingsSave = (patch: Partial<ReaderSettings>): void => {
+  settingsSavePatch = { ...settingsSavePatch, ...patch }
+  if (settingsSaveTimer) clearTimeout(settingsSaveTimer)
+  settingsSaveTimer = setTimeout(() => {
+    settingsSaveTimer = null
+    const pending = settingsSavePatch
+    settingsSavePatch = {}
+    void useViewer.getState().patchSettings(pending)
+  }, 250)
+}
+
 /** 全局阅读器状态与动作（zustand store），组件通过 selector 订阅所需片段。 */
 export const useViewer = create<ViewerState>((set, get) => ({
   filePath: '',
@@ -771,6 +808,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
   installedPlugins: [],
   pluginCommands: [],
   pluginBusy: false,
+  pluginRiskAck: false,
   pluginNote: '',
   compareOpen: false,
   comparePath: '',
@@ -805,6 +843,8 @@ export const useViewer = create<ViewerState>((set, get) => ({
   // 默认红色中号笔：教学批注最常用红笔圈重点
   drawColor: '#e5484d',
   drawWidth: 2,
+  drawOpacity: DEFAULT_SETTINGS.penOpacity,
+  shapeFillAlpha: DEFAULT_SETTINGS.shapeFillAlpha,
   eraserMode: false,
   /*
    * 橡皮半径默认 14px（屏幕像素）。
@@ -813,7 +853,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
    */
   eraserSize: 14,
   /* 两支笔的独立记忆（见接口注释） */
-  penMemory: { color: '#e5484d', width: 2 },
+  penMemory: { color: '#e5484d', width: 2, opacity: DEFAULT_SETTINGS.penOpacity },
   eraserMemory: { size: 14 },
   maskMode: 'off',
 
@@ -827,7 +867,10 @@ export const useViewer = create<ViewerState>((set, get) => ({
         recent,
         showSidebar: settings.showSidebar,
         showRightPanel: settings.showRightPanel,
-        zoom: settings.defaultZoom
+        zoom: settings.defaultZoom,
+        drawOpacity: settings.penOpacity,
+        shapeFillAlpha: settings.shapeFillAlpha,
+        penMemory: { ...get().penMemory, opacity: settings.penOpacity }
       })
       const packSwitchPatch = applyTheme(settings)
       /* 首启用的是用户上次存的包，理论上不会触发；留着是为了「设置文件里换了包」这类边角情况 */
@@ -1169,7 +1212,18 @@ export const useViewer = create<ViewerState>((set, get) => ({
     void get().patchSettings({ showRightPanel: next })
   },
 
-  setShowSettings: (v) => set(v ? { showSettings: true, showTools: false } : { showSettings: false }),
+  setShowSettings: (v) =>
+    set(
+      v
+        ? {
+            showSettings: true,
+            showTools: false,
+            showThemeStore: false,
+            showPluginStore: false,
+            showImageTools: false
+          }
+        : { showSettings: false }
+    ),
 
   /* 工具箱与设置面板互斥：两个都是右侧抽屉，同时开会互相遮挡 */
   setShowTools: (v) =>
@@ -1285,6 +1339,10 @@ export const useViewer = create<ViewerState>((set, get) => ({
   },
 
   installPlugin: async () => {
+    if (!get().pluginRiskAck) {
+      set({ pluginNote: '请先阅读并确认插件风险告知，再安装插件。' })
+      return
+    }
     set({ pluginBusy: true, pluginNote: '' })
     try {
       const result = await window.pdfApp.plugins.install()
@@ -1337,6 +1395,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
   closeComparePane: () => set({ compareOpen: false }),
 
   clearPluginNote: () => set({ pluginNote: '' }),
+  setPluginRiskAck: (ack) => set({ pluginRiskAck: ack }),
 
   loadPluginShop: async () => {
     set({ pluginShopLoading: true, pluginShopError: '' })
@@ -1371,6 +1430,10 @@ export const useViewer = create<ViewerState>((set, get) => ({
   },
 
   installPluginFromShop: async (item) => {
+    if (!get().pluginRiskAck) {
+      set({ pluginNote: '请先阅读并确认插件风险告知，再安装插件。' })
+      return
+    }
     set({ pluginInstalling: item.id, pluginNote: '' })
     try {
       const result = await window.pdfApp.plugins.installUrl(item.download, item.sha256)
@@ -1642,6 +1705,20 @@ export const useViewer = create<ViewerState>((set, get) => ({
     if (types.some((t) => CONTENT_ANNOTATION_TYPES.includes(t))) set({ exportDirty: true })
   },
 
+  updateAnnotationLive: (id, patch) => {
+    const target = get().annotations.find((a) => a.id === id)
+    if (!target) return
+    set({
+      annotations: get().annotations.map((a) => (a.id === id ? { ...a, ...patch } : a))
+    })
+    const types = [target.type, patch.type].filter(Boolean) as AnnotationType[]
+    if (types.some((t) => CONTENT_ANNOTATION_TYPES.includes(t))) set({ exportDirty: true })
+  },
+
+  beginAnnotationEdit: () => {
+    pushHistory(get())
+  },
+
   markExported: () => set({ exportDirty: false }),
 
   /**
@@ -1665,6 +1742,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
         // 从画笔自己的记忆恢复（首次为默认的红色细笔）
         drawColor: s.penMemory.color,
         drawWidth: s.penMemory.width,
+        drawOpacity: s.penMemory.opacity,
         // 拿起画笔就离开编辑工具，指针只归一方所有
         editTool: 'none'
       })
@@ -1678,6 +1756,24 @@ export const useViewer = create<ViewerState>((set, get) => ({
   setDrawWidth: (width) => {
     const w = Math.min(14, Math.max(1, width))
     set({ drawWidth: w, penMemory: { ...get().penMemory, width: w } })
+  },
+
+  /*
+   * 透明度是「下一笔」的设置：落笔时由 DocumentView 快照进笔迹 payload。
+   * 这里同步 penMemory，保证「画笔 → 橡皮 → 画笔」后不丢；
+   * 同时写设置文件，下次启动仍是用户上次选的值。
+   * ★ 不写 CSS 变量、不遍历已有 annotations —— 每笔独立是本功能的硬要求。
+   */
+  setDrawOpacity: (opacity) => {
+    const v = Math.min(1, Math.max(0.2, opacity))
+    set({ drawOpacity: v, penMemory: { ...get().penMemory, opacity: v } })
+    scheduleSettingsSave({ penOpacity: v })
+  },
+
+  setShapeFillAlpha: (alpha) => {
+    const v = Math.min(0.8, Math.max(0.05, alpha))
+    set({ shapeFillAlpha: v })
+    scheduleSettingsSave({ shapeFillAlpha: v })
   },
 
   /**
@@ -1696,7 +1792,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
         // 同理：橡皮也要独占指针，编辑工具让位
         editTool: 'none',
         // 顺手把当前画笔设置存好，切回画笔时能还原
-        penMemory: { color: s.drawColor, width: s.drawWidth }
+        penMemory: { color: s.drawColor, width: s.drawWidth, opacity: s.drawOpacity }
       })
     } else {
       set({ eraserMode: false })
@@ -1794,7 +1890,7 @@ export const useViewer = create<ViewerState>((set, get) => ({
            * 导致 React 列表 key 重复（渲染错乱）以及命中判定取错段。
            */
           id: `${item.id}~${frag.startIndex}-${i}-${++fragmentSeq}`,
-          quote: encodeStroke(frag.points, shape.width),
+          quote: encodeStroke(frag.points, shape.width, shape.opacity),
           at: item.at
         })
       })
@@ -2035,6 +2131,16 @@ function applyTheme(settings: ReaderSettings): Partial<ReaderSettings> | null {
   const accentNow = root.style.getPropertyValue('--accent') || getComputedStyle(root).getPropertyValue('--accent')
   const accentFg = accentForeground(accentNow)
   if (accentFg) root.style.setProperty('--accent-fg', accentFg)
+
+  /*
+   * 强调色当文字用时的可读版本（见 accent-fg.ts 的 accentInk）。
+   * `--accent` 继续做按钮底色保持不变；`--accent-ink` 只服务选中态文字、
+   * 链接、读数等小字，按当前 surface / bg 动态压暗或提亮到 AA。
+   */
+  const surfaceNow = getComputedStyle(root).getPropertyValue('--surface') || '255 255 255'
+  const bgNow = getComputedStyle(root).getPropertyValue('--bg') || '243 244 247'
+  const accentText = accentInk(accentNow, surfaceNow, bgNow)
+  if (accentText) root.style.setProperty('--accent-ink', accentText)
 
   // 自定义背景图：走 pdf-file 协议（与 PDF 同一条链路），冒号不编码
   const image = settings.readerImage

@@ -42,7 +42,7 @@
   margin: 0 0 2px;
   font-size: 0.86rem;
   font-weight: 700;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .update-toast__version {

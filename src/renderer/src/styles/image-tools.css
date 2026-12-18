@@ -41,7 +41,7 @@
 
 .image-tools-toggle.is-open {
   border-color: rgb(var(--accent) / 0.75);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .image-tools-toggle-text {

@@ -22,10 +22,12 @@
 
 import { app, BrowserWindow, dialog, net, utilityProcess } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { strFromU8, unzipSync } from 'fflate'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { crashLog } from './crash-log'
+import { isExecutableExt } from '@shared/path-guard'
+import { zipUncompressedSize } from '@shared/zip-guard'
 import { openPdfFromPlugin } from './plugin-host-io'
 import { cjkFont } from './pdf-advanced'
 import { getSettings, patchSettings } from './settings'
@@ -521,7 +523,12 @@ function onHostMessage(handle: HostHandle, message: HostOutbound): void {
 function handleCommandRegistered(handle: HostHandle, message: CommandRegisteredMessage): void {
   if (handle.stopping) return
   const { commandId, label } = message
-  if (typeof commandId !== 'string' || !commandId || typeof label !== 'string' || !label.trim()) {
+  if (
+    typeof commandId !== 'string' ||
+    !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(commandId) ||
+    typeof label !== 'string' ||
+    !label.trim()
+  ) {
     console.warn(`[plugin] ${handle.spec.id} 注册了非法命令，已忽略`)
     return
   }
@@ -613,6 +620,8 @@ async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Pr
         defaultPath: defaultName
       })
       if (picked.canceled || !picked.filePath) return ''
+      /* 用户可能在保存框里改成 .exe/.bat；挡住可执行后缀 */
+      if (isExecutableExt(extname(picked.filePath))) throw new Error('拒绝保存为可执行文件格式')
       writeFileSync(picked.filePath, content, 'utf8')
       return picked.filePath
     }
@@ -669,6 +678,11 @@ async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Pr
       if (!ZIP_ENTRY_RE.test(entry)) throw new Error('条目名不合法')
       const buf = Buffer.from(base64, 'base64')
       if (buf.length > BINARY_READ_LIMIT) throw new Error('压缩包超过上限')
+      /* 解压前先扫 local header，挡住压缩炸成数 GB 的解压炸弹 */
+      const uncompressed = zipUncompressedSize(new Uint8Array(buf))
+      if (uncompressed === null || uncompressed > ZIP_ENTRY_LIMIT) {
+        throw new Error('压缩包解压后大小无法静态确认或超过上限，已拒绝解压')
+      }
       const files = unzipSync(new Uint8Array(buf), {
         filter: (file: { name: string }) => file.name === entry
       } as never)
@@ -1047,6 +1061,8 @@ async function executeApi(spec: PluginHostSpec, fn: string, args: unknown[]): Pr
 
 function isHostAllowed(hostname: string, extra: string[]): boolean {
   const host = hostname.toLowerCase()
+  /* 清单里不许用 localhost / 裸 IP 指向本机或内网（SSRF） */
+  if (/^(localhost|\d+\.\d+\.\d+\.\d+)$/.test(host) || host.endsWith('.localhost')) return false
   return [...BASE_ALLOWED_HOSTS, ...extra].some(
     (allowed) => host === allowed.toLowerCase() || host.endsWith(`.${allowed.toLowerCase()}`)
   )
@@ -1135,6 +1151,10 @@ async function readBodyLimited(res: Awaited<ReturnType<typeof net.fetch>>, limit
 function storageKey(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 128) {
     throw new Error('storage 的 key 必须是 1–128 字符的字符串')
+  }
+  /* 原型键会污染插件自己的存储对象，影响 JSON 序列化与后续读取 */
+  if (raw === '__proto__' || raw === 'constructor' || raw === 'prototype') {
+    throw new Error('storage 的 key 不能使用原型键')
   }
   return raw
 }

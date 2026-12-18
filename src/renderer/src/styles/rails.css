@@ -138,7 +138,7 @@
 
 .rail-btn.is-active {
   background: rgb(var(--accent) / 0.16);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .rail-btn:disabled {
@@ -598,4 +598,8 @@
 .rail-pop .rail__divider {
   width: 100%;
   margin: 0;
+}
+/* 选中态文字必须完整使用 --accent-ink；0.82 的通用透明度会再把对比度压到 AA 以下 */
+.rail-btn.is-active .rail-btn__label {
+  opacity: 1;
 }

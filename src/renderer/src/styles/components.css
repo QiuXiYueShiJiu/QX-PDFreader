@@ -383,7 +383,7 @@ html[data-theme='metro'] {
   font-size: 0.9rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 /* ---------- 分段控件 ---------- */
@@ -655,7 +655,7 @@ html[data-theme='metro'] {
 .sb-recent-icon {
   flex: none;
   display: inline-flex;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .sb-recent-main {
@@ -780,7 +780,7 @@ html[data-theme='metro'] {
   margin-bottom: 0.2rem;
   border-radius: 0.9rem;
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .sb-empty-title {
@@ -987,7 +987,7 @@ html[data-theme='metro'] {
 .newpdf__seg-btn.is-on {
   border-color: rgb(var(--accent));
   background: rgb(var(--accent) / 0.14);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   font-weight: 600;
 }
 
@@ -1001,7 +1001,7 @@ html[data-theme='metro'] {
 .newpdf__notice {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #c2410c;
+  color: rgb(var(--danger));
 }
 
 .newpdf__foot {
@@ -1040,7 +1040,7 @@ html[data-theme='metro'] {
   border: 1px solid rgb(var(--accent));
   border-radius: 10px;
   background: rgb(var(--accent));
-  color: #fff;
+  color: rgb(var(--accent-fg, 255 255 255));
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -1137,10 +1137,38 @@ html[data-pack] .statusbar {
   border: 1px solid rgb(var(--border));
   border-radius: 6px;
   background: transparent;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   cursor: pointer;
 }
 
 .sb-about__link:hover {
   background: rgb(var(--accent) / 0.12);
+}
+
+/* 懒加载面板失败时的兜底：只占面板区域，不把阅读器整棵树卸掉 */
+.panel-boundary {
+  position: fixed;
+  right: 18px;
+  bottom: 76px;
+  z-index: 120;
+  display: grid;
+  gap: 6px;
+  max-width: 320px;
+  padding: 14px 16px;
+  border: 1px solid rgb(var(--danger) / 0.5);
+  border-radius: var(--radius, 10px);
+  background: rgb(var(--surface));
+  box-shadow: var(--panel-shadow, 0 10px 24px rgb(0 0 0 / 0.12));
+  color: rgb(var(--text));
+  font-size: 12px;
+}
+
+.panel-boundary button {
+  justify-self: start;
+  padding: 4px 12px;
+  border: 1px solid rgb(var(--accent));
+  border-radius: var(--radius-sm, 6px);
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg, 255 255 255));
+  cursor: pointer;
 }

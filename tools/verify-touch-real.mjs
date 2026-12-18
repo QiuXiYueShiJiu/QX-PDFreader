@@ -354,7 +354,16 @@ try {
    *   这里改成「所有页里取与视口相交面积最大的那一页」再扫。
    */
   const gray = await evaluateJson(`
+    /*
+     * ★ 浮动选字工具条会跟着选区重排/过渡，扫描时不在它上面不代表按下时也不在。
+     *   这里按当前工具条矩形外扩 24px 划禁选带，避免拖拽落点被工具条按钮接走
+     *   （表现为「拖了但没平移、旧选区还在」—— 实际是拖在了工具条上）。
+     */
+    const barRects = [...document.querySelectorAll('.edit-selbar')].map((b) => b.getBoundingClientRect())
+    const nearBar = (x, y) =>
+      barRects.some((r) => x >= r.left - 24 && x <= r.right + 24 && y >= r.top - 24 && y <= r.bottom + 24)
     const ok = (x, y) => {
+      if (nearBar(x, y)) return false
       const el = document.elementFromPoint(x, y)
       if (!el || !el.closest('.pdf-page')) return false
       /* 文字层 div 本身铺满整页，它不算「压在字上」；只有 span 才是字 */

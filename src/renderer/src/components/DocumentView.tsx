@@ -1999,6 +1999,38 @@ export function DocumentView({
   const [anchor, setAnchor] = useState<FloatingAnchor | null>(null)
 
   /*
+   * 选择工具下的真触摸：touchstart 的默认动作（原生滚动/长按选字）
+   * 会把 pointerdown 里清掉的旧选区又恢复回来；这里在捕获阶段取消默认动作，
+   * 并把「清选区」再执行一次。合成 PointerEvent（无 touchstart）不受影响。
+   */
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const onTouchStart = (e: TouchEvent): void => {
+      if (editToolRef.current !== 'select') return
+      e.preventDefault()
+      window.getSelection()?.removeAllRanges()
+      setAnchor(null)
+    }
+    /* 捕获阶段先清一次：赶在浏览器默认动作恢复旧选区之前 */
+    const onPointerDownNative = (e: PointerEvent): void => {
+      if (editToolRef.current !== 'select') return
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return
+      /* 点浮动选字工具条按钮不能把选区清掉（工具条挂在阅读区外面） */
+      if ((e.target as Element | null)?.closest?.('.edit-selbar')) return
+      window.getSelection()?.removeAllRanges()
+      setAnchor(null)
+    }
+    el.addEventListener('touchstart', onTouchStart, { passive: false })
+    window.addEventListener('pointerdown', onPointerDownNative, true)
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart)
+      window.removeEventListener('pointerdown', onPointerDownNative, true)
+    }
+    /* 监听只装一次；当前工具通过 editToolRef 读取（editTool 在本组件后半段才声明） */
+  }, [])
+
+  /*
    * editTool 的 ref 版本。
    *
    * 为什么需要：下面那个 selectionchange 的 effect 依赖
@@ -2662,6 +2694,7 @@ export function DocumentView({
   const drawMode = useViewer((s) => s.drawMode)
   const drawColor = useViewer((s) => s.drawColor)
   const drawWidth = useViewer((s) => s.drawWidth)
+  const drawOpacity = useViewer((s) => s.drawOpacity)
   const eraserMode = useViewer((s) => s.eraserMode)
   const eraserSize = useViewer((s) => s.eraserSize)
 
@@ -3410,6 +3443,13 @@ export function DocumentView({
       cancelTouchMomentum()
       gestureCleanupRef.current?.()
       gestureCleanupRef.current = null
+      /*
+       * 新触摸落下就清掉上一次选区与浮条：
+       * 之后若判定为拖动平移，旧选区（比如双击选出的词）会一直挂在页面上；
+       * 长按/双击分支会重新选词并设锚点，所以这里清掉不会影响新选择。
+       */
+      window.getSelection()?.removeAllRanges()
+      setAnchor(null)
       const session = {
         sid: ++dragSeqRef.current,
         pointerId: e.pointerId,
@@ -3439,6 +3479,14 @@ export function DocumentView({
 
       /** 长按/双击：把落点的词选出来并进入扩选模式 */
       const beginWordSelect = (x: number, y: number): void => {
+        /*
+         * 只有真的按在字符 span 上才选词。
+         * 空白/页面文字层容器上长按不能靠「几何兜底」去抓最近的字 ——
+         * 否则从灰底起手拖动时，若 pointermove 晚于长按计时器，
+         * 会凭空选中最近的词并在拖动后残留选区（verify-touch-real 实测）。
+         */
+        const hit = document.elementFromPoint(x, y)
+        if (!hit?.closest('.textLayer span, .ocr-text-layer span')) return
         if (!selectWordAt(x, y)) return
         session.mode = 'selecting'
         const glyph = glyphAt(x, y)
@@ -3609,6 +3657,12 @@ export function DocumentView({
          * 否则下一次真正想选字的双击会被当成「第二击」。
          */
         if (ev.type === 'pointercancel') {
+          /* 手势被系统打断（触摸仲裁）时清掉旧选区与浮条，别留在页面上。
+             延后到下一轮事件循环：浏览器可能在 cancel 之后才恢复旧选区。 */
+          window.setTimeout(() => {
+            window.getSelection()?.removeAllRanges()
+            setAnchor(null)
+          }, 0)
           touchArmedRef.current = false
           return
         }
@@ -3673,6 +3727,16 @@ export function DocumentView({
         if (s.mode === 'selecting') anchorFromSelection()
         /* 松手后 900ms 内不许「自动跳页」把刚拖到的位置拽回去（同 panSettledAtRef） */
         if (s.mode === 'panning') {
+          /*
+           * 拖动收尾再清一次选区：触摸从文字层/灰底起手时浏览器可能在
+           * pointercancel 后恢复旧选区，只靠 beginPan 里清一次不够。
+           */
+          window.getSelection()?.removeAllRanges()
+          setAnchor(null)
+          window.setTimeout(() => {
+            window.getSelection()?.removeAllRanges()
+            setAnchor(null)
+          }, 0)
           panSettledAtRef.current = Date.now()
           const el = scrollRef.current
           /*
@@ -4103,6 +4167,27 @@ export function DocumentView({
      *   选择工具下在空白处或文字上按下要留给漫游平移与浏览器原生选字，
      *   否则拖选文字、拖动页面这两个现有行为就没了。
      */
+    /*
+     * 选择工具下任何新的触摸都先清掉上一次选区：
+     * 从文字/空白处起手拖动时，旧选区不能继续留在页面上。
+     * （长按/双击分支随后会重新选词并设置锚点。）
+     */
+    /* 与 startRoamPan 的 touchLike 判据保持一致：纯数位板的 pen 仍走原生选字，不能被 preventDefault 吃掉 */
+    if (
+      editTool === 'select' &&
+      (e.pointerType === 'touch' || (e.pointerType === 'pen' && navigator.maxTouchPoints > 0))
+    ) {
+      /* 取消浏览器默认动作：否则 CDP/真机触摸后默认行为可能把旧选区恢复回来 */
+      e.preventDefault()
+      window.getSelection()?.removeAllRanges()
+      setAnchor(null)
+      /* 浏览器可能在 pointerdown 默认动作之后再恢复旧选区，下一轮再清一次 */
+      window.setTimeout(() => {
+        window.getSelection()?.removeAllRanges()
+        setAnchor(null)
+      }, 0)
+    }
+
     if (editTool !== 'none' && contentEdit.handlePointerDown(e)) return
 
     /*
@@ -4224,6 +4309,8 @@ export function DocumentView({
        */
       color: drawColor,
       width: drawWidth,
+      /* 透明度在起笔时快照：同一笔不随滑杆变化，老笔迹也不被改 */
+      opacity: drawOpacity,
       // 压力取真实值（触屏笔有），没有就给 0，渲染时按速度补笔锋
       points: [{ x: p.x, y: p.y, t: e.timeStamp, p: e.pressure > 0 ? e.pressure : 0 }],
       offsetX: Number.isFinite(pageEl.offsetLeft) ? pageEl.offsetLeft : DRAW_GAP,
@@ -4412,7 +4499,7 @@ export function DocumentView({
       rects: [bbox],
       color: session.color,
       // 用引擎的编码器：带版本号与四元组压缩，比裸 JSON 小一半左右
-      quote: encodeStroke(points, session.width),
+      quote: encodeStroke(points, session.width, session.opacity),
       note: ''
     })
   }
@@ -4957,6 +5044,13 @@ export function DocumentView({
         } ${editClass}`}
         ref={scrollRef}
         onPointerDown={onPointerDown}
+        onTouchStart={(e) => {
+          /* 选择工具下阻止原生滚动/长按选字，并清掉上一次选区 */
+          if (editTool !== 'select') return
+          e.preventDefault()
+          window.getSelection()?.removeAllRanges()
+          setAnchor(null)
+        }}
         onDoubleClick={handleViewerDoubleClick}
         /* 右键菜单：编辑态下点物件弹出「删除 / 编辑文字」；触摸长按的 contextmenu 一律吞掉 */
         onContextMenu={handleViewerContextMenu}
@@ -5062,6 +5156,7 @@ export function DocumentView({
             /* 颜色与粗细取自会话快照：中途改色不该影响正在写的这一笔 */
             color={d.color}
             width={d.width}
+            opacity={d.opacity}
             /* 偏移取该会话所属页面元素的实测 offsetLeft/offsetTop */
             offsetX={d.offsetX}
             offsetY={d.offsetY}
@@ -5141,6 +5236,8 @@ interface DraftSession {
   page: number
   color: string
   width: number
+  /** 起笔时的透明度快照，落盘与预览都用它 */
+  opacity: number
   points: StrokePoint[]
   offsetX: number
   offsetY: number

@@ -83,9 +83,47 @@
 }
 
 .plugin-store__tab.is-active {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   border-bottom-color: rgb(var(--accent));
   font-weight: 600;
+}
+
+/* 安装前风险告知：红色边框 + 明确保留的勾选项，不能被按钮流淹没 */
+.plugin-store__risk {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid rgb(220 80 80 / 0.55);
+  border-radius: calc(var(--radius, 10px) * 0.6);
+  background: rgb(220 80 80 / 0.08);
+  color: rgb(var(--text));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.plugin-store__risk > svg {
+  flex: none;
+  margin-top: 2px;
+  color: rgb(220 80 80);
+}
+
+.plugin-store__risk strong {
+  display: block;
+  color: rgb(200 60 60);
+}
+
+.plugin-store__risk p {
+  margin: 3px 0 6px;
+}
+
+.plugin-store__risk-ack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .plugin-store__ghost {
@@ -108,7 +146,7 @@
 
 .plugin-store__ghost.is-active {
   border-color: rgb(var(--accent));
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: rgb(var(--accent) / 0.1);
 }
 
@@ -133,7 +171,7 @@
 }
 
 .plugin-store__note[data-plugin-note='1'] {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .plugin-store__note[data-plugin-shop-error='1'] {
@@ -340,7 +378,7 @@ html[data-pack='glass'] .plugin-store__card {
   font-size: 10.5px;
   padding: 1px 6px;
   border-radius: 999px;
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   border: 1px solid rgb(var(--accent) / 0.6);
 }
 

@@ -101,7 +101,7 @@
 
 /* 激活页签：Office 式「强调色文字 + 3px 下划线」，不再用胶囊填充 */
 .ribbon__tab.is-active {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: transparent;
   border-bottom-color: rgb(var(--accent));
   font-weight: 600;
@@ -150,7 +150,7 @@
 }
 
 .ribbon__page-total {
-  color: rgb(var(--text) / 0.55);
+  color: rgb(var(--text) / 0.7);
   font-size: 10px;
   white-space: nowrap;
 }
@@ -194,7 +194,7 @@
 }
 
 .ribbon__collapse:hover {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: rgb(var(--accent) / 0.1);
 }
 
@@ -261,7 +261,7 @@
 
 /* 组标题：10px 灰字（用户指定的观感） */
 .ribbon__group-label {
-  color: rgb(var(--text) / 0.5);
+  color: rgb(var(--text) / 0.7);
   font-size: 10px;
   line-height: 1;
   letter-spacing: 0.02em;
@@ -309,7 +309,7 @@
 
 /* 激活：强调色淡填充 + 内描边 */
 .ribbon__btn.is-active {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: rgb(var(--accent) / 0.14);
   box-shadow: inset 0 0 0 1px rgb(var(--accent) / 0.38);
 }
@@ -459,7 +459,7 @@
 
 .ribbon__readout {
   min-width: 18px;
-  color: rgb(var(--text) / 0.6);
+  color: rgb(var(--text) / 0.68);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -498,7 +498,7 @@
 
 .ribbon__more-btn[aria-pressed='true'] {
   background: rgb(var(--accent) / 0.14);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 /* 竖排列表（用户要求：浮层里是竖向列表） */
@@ -537,7 +537,7 @@
 
 .ribbon__menu-item:hover:not(:disabled) {
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .ribbon__menu-item:disabled {
@@ -553,7 +553,7 @@
 
 .ribbon__menu-empty {
   padding: 8px;
-  color: rgb(var(--text) / 0.55);
+  color: rgb(var(--text) / 0.7);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -595,7 +595,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 2px 4px;
-  color: rgb(var(--text) / 0.6);
+  color: rgb(var(--text) / 0.68);
   font-size: 11px;
 }
 
@@ -614,7 +614,7 @@
 
 .ribbon__panel-item:hover {
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
 }
 
 .ribbon__panel-name {
@@ -624,7 +624,7 @@
 }
 
 .ribbon__panel-sub {
-  color: rgb(var(--text) / 0.5);
+  color: rgb(var(--text) / 0.7);
   font-size: 10px;
   white-space: nowrap;
   flex: 0 0 auto;
@@ -661,7 +661,7 @@
 }
 
 .ribbon__peek:hover {
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   background: rgb(var(--accent) / 0.1);
 }
 

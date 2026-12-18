@@ -12,12 +12,17 @@
  */
 
 import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument } from '@cantoo/pdf-lib'
 
 const PORT = process.argv[2] ?? '9411'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const OUT = join(process.cwd(), 'test-results', '_impose-check.pdf')
+/*
+ * 目标路径必须落在主进程 saveBinary 的白名单里（文档 / 桌面 / 下载 / 临时 /
+ * 程序数据目录），仓库内的 test-results/ 会被安全守卫拒绝、产物永远不落盘。
+ */
+const OUT = join(tmpdir(), `qx-impose-check-${process.pid}.pdf`)
 const A4_W = 595.28
 const A4_H = 841.89
 

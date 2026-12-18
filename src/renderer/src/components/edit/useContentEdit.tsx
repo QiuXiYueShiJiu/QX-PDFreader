@@ -41,7 +41,6 @@ import {
   padRect,
   rectFromPoints,
   resizeRect,
-  SHAPE_FILL_ALPHA,
   withAlpha,
   type Corner,
   type PageBounds
@@ -106,9 +105,13 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
   const annotations = useViewer((s) => s.annotations)
   const addAnnotation = useViewer((s) => s.addAnnotation)
   const updateAnnotation = useViewer((s) => s.updateAnnotation)
+  const updateAnnotationLive = useViewer((s) => s.updateAnnotationLive)
+  const beginAnnotationEdit = useViewer((s) => s.beginAnnotationEdit)
   const removeAnnotation = useViewer((s) => s.removeAnnotation)
   const drawColor = useViewer((s) => s.drawColor)
   const setDrawColor = useViewer((s) => s.setDrawColor)
+  const shapeFillAlpha = useViewer((s) => s.shapeFillAlpha)
+  const setShapeFillAlpha = useViewer((s) => s.setShapeFillAlpha)
   const exportDirty = useViewer((s) => s.exportDirty)
   const showToast = useViewer((s) => s.showToast)
 
@@ -130,8 +133,26 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
    * 事件回调活在 window 上（拖动/粘贴/键盘），它们的闭包可能比一次渲染更长寿，
    * 所以凡是"回调里要读的最新值"都过一次 ref —— 否则会拿到按下那一刻的旧状态。
    */
-  const stateRef = useRef({ tool, scale: options.scale, drawColor, strokeWidth, fontSize, fillOn, dashOn })
-  stateRef.current = { tool, scale: options.scale, drawColor, strokeWidth, fontSize, fillOn, dashOn }
+  const stateRef = useRef({
+    tool,
+    scale: options.scale,
+    drawColor,
+    strokeWidth,
+    fontSize,
+    fillOn,
+    dashOn,
+    shapeFillAlpha
+  })
+  stateRef.current = {
+    tool,
+    scale: options.scale,
+    drawColor,
+    strokeWidth,
+    fontSize,
+    fillOn,
+    dashOn,
+    shapeFillAlpha
+  }
 
   const boundsRef = useRef<PageBounds>({ width: 0, height: 0 })
   boundsRef.current = {
@@ -158,6 +179,23 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
   pendingImageRef.current = pendingImage
   const selectedRef = useRef<string | null>(selectedId)
   selectedRef.current = selectedId
+
+  /*
+   * 选中一个已有图形时，填充/虚线开关必须反映它的真实状态。
+   * 原来两个开关一直是本地 false，选中带填充的矩形也显示「未开」，
+   * 用户只得先点一次（反而关掉）再点一次才能改。
+   * 只依赖 selectedId：同一次选中里由按钮自己维护状态，避免回冲。
+   */
+  useEffect(() => {
+    const id = selectedRef.current
+    if (!id) return
+    const item = annotationsRef.current.find((a) => a.id === id)
+    if (!item) return
+    if (item.type === 'rect' || item.type === 'ellipse') setFillOn(Boolean(item.fill))
+    if (item.type === 'rect' || item.type === 'ellipse' || item.type === 'line' || item.type === 'arrow') {
+      setDashOn(Boolean(item.dash))
+    }
+  }, [selectedId])
 
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -505,7 +543,7 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
         ...(type === 'line' || type === 'arrow' ? { from: { x: p.x, y: p.y }, to: { x: p.x, y: p.y } } : {}),
         /* 填充只对矩形/椭圆有意义（涂白本身就是填充），虚线四种都能用 */
         ...(stateRef.current.fillOn && (type === 'rect' || type === 'ellipse')
-          ? { fill: withAlpha(colorNow, SHAPE_FILL_ALPHA) }
+          ? { fill: withAlpha(colorNow, stateRef.current.shapeFillAlpha) }
           : {}),
         ...(stateRef.current.dashOn ? { dash: true } : {})
       })
@@ -698,7 +736,20 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
       const id = selectedRef.current
       if (!id) return
       const item = annotationsRef.current.find((a) => a.id === id)
-      if (item && item.type !== 'whiteout') void updateAnnotation(id, { color })
+      if (item && item.type !== 'whiteout') {
+        /*
+         * ★ 填充色是创建时烘进 fill 字段的 rgba，不会跟着 color 自动变。
+         * 只改 color 会出现「边框换了、填充还是旧色」——用户反馈的形状填充 bug。
+         */
+        const fillAlpha = item.fill
+          ? (() => {
+              const m = /rgba\([^)]*,\s*([0-9.]+)\s*\)$/.exec(item.fill)
+              const a = m ? Number(m[1]) : NaN
+              return Number.isFinite(a) ? a : stateRef.current.shapeFillAlpha
+            })()
+          : 0
+        void updateAnnotation(id, item.fill ? { color, fill: withAlpha(color, fillAlpha) } : { color })
+      }
     },
     [setDrawColor, updateAnnotation]
   )
@@ -738,12 +789,43 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
       if (id) {
         const item = annotationsRef.current.find((a) => a.id === id)
         if (item && (item.type === 'rect' || item.type === 'ellipse')) {
-          void updateAnnotation(id, { fill: next ? withAlpha(item.color, SHAPE_FILL_ALPHA) : undefined })
+          void updateAnnotation(id, {
+            fill: next ? withAlpha(item.color, stateRef.current.shapeFillAlpha) : undefined
+          })
         }
       }
       return next
     })
   }, [updateAnnotation])
+
+  /*
+   * 选中一个已有填充图形时，滑杆必须显示它自己的 alpha，而不是全局默认值。
+   * 与上面 fillOn/dashOn 的选中态回显保持同一套口径。
+   */
+  const selectedFillAlpha = (() => {
+    const item = annotations.find((a) => a.id === selectedId)
+    if (!item || (item.type !== 'rect' && item.type !== 'ellipse') || !item.fill) return null
+    const m = /rgba\([^)]*,\s*([0-9.]+)\s*\)$/.exec(item.fill)
+    const a = m ? Number(m[1]) : NaN
+    return Number.isFinite(a) ? a : null
+  })()
+
+  /**
+   * 调填充透明度：改新图形默认值；已选中且已填充的图形同步改 fill。
+   * 与画笔透明度不同，填充是「图形自己的属性」，所以这里会改已有物件。
+   */
+  const changeFillAlpha = useCallback(
+    (alpha: number): void => {
+      setShapeFillAlpha(alpha)
+      const id = selectedRef.current
+      if (!id) return
+      const item = annotationsRef.current.find((a) => a.id === id)
+      if (item && (item.type === 'rect' || item.type === 'ellipse') && item.fill) {
+        updateAnnotationLive(id, { fill: withAlpha(item.color, alpha) })
+      }
+    },
+    [setShapeFillAlpha, updateAnnotationLive]
+  )
 
   const toggleDash = useCallback((): void => {
     setDashOn((prev) => {
@@ -1280,6 +1362,7 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
         fontSize={fontSize}
         strokeWidth={strokeWidth}
         fillOn={fillOn}
+        fillAlpha={selectedFillAlpha ?? shapeFillAlpha}
         dashOn={dashOn}
         exportDirty={exportDirty}
         exporting={exporting}
@@ -1291,6 +1374,8 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
         onFontSize={changeFontSize}
         onStrokeWidth={changeStrokeWidth}
         onToggleFill={toggleFill}
+        onFillAlpha={changeFillAlpha}
+        onFillAlphaStart={beginAnnotationEdit}
         onToggleDash={toggleDash}
         onPickImage={() => fileRef.current?.click()}
         onDelete={deleteSelected}
@@ -1305,6 +1390,8 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
     fontSize,
     strokeWidth,
     fillOn,
+    shapeFillAlpha,
+    selectedFillAlpha,
     dashOn,
     exportDirty,
     exporting,
@@ -1316,6 +1403,8 @@ export function useContentEdit(options: ContentEditOptions): ContentEditApi {
     changeFontSize,
     changeStrokeWidth,
     toggleFill,
+    changeFillAlpha,
+    beginAnnotationEdit,
     toggleDash,
     deleteSelected,
     runExport,

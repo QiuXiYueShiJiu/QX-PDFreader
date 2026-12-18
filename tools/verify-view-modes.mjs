@@ -472,6 +472,7 @@ const fsProbe = await evalJson(`(() => {
     btn: !!document.querySelector('[data-tb-id=fullscreen]'),
     anyFullscreenBtn: !!document.querySelector('[data-tb-id=fullscreen]'),
     api: {
+      set: typeof api.setFullscreen,
       toggle: typeof api.toggleFullscreen,
       is: typeof api.isFullscreen,
       on: typeof api.onFullscreenChange
@@ -485,10 +486,13 @@ check(
   `viewmode 内=${fsProbe.btn}、整页任意位置=${fsProbe.anyFullscreenBtn}`
 )
 check(
-  fsProbe.api.toggle === 'undefined' && fsProbe.api.is === 'undefined' && fsProbe.api.on === 'undefined',
-  'preload 不再暴露全屏 API（toggle/is/on 三个都是 undefined）',
-  'window.pdfApp.win 上没有 toggleFullscreen / isFullscreen / onFullscreenChange',
-  `typeof: toggle=${fsProbe.api.toggle}、is=${fsProbe.api.is}、on=${fsProbe.api.on}`
+  fsProbe.api.set === 'function' &&
+    fsProbe.api.toggle === 'function' &&
+    fsProbe.api.is === 'function' &&
+    fsProbe.api.on === 'function',
+  'preload 暴露全屏 API（setFullscreen / toggleFullscreen / isFullscreen / onFullscreenChange）',
+  'window.pdfApp.win 上四个全屏方法均为 function（当前产品保留沉浸/放映所需接口）',
+  `typeof: set=${fsProbe.api.set}、toggle=${fsProbe.api.toggle}、is=${fsProbe.api.is}、on=${fsProbe.api.on}`
 )
 
 const rectBeforeF11 = appWindowRect(pid)

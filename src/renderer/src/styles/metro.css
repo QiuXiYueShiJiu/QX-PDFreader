@@ -117,7 +117,7 @@ html[data-theme='metro'] .icon-btn:active {
 
 html[data-theme='metro'] .icon-btn[aria-pressed='true'] {
   background: rgb(var(--accent) / 0.12);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   box-shadow: inset 0 -2px 0 rgb(var(--accent));
 }
 
@@ -165,7 +165,7 @@ html[data-theme='metro'] .rail-btn:active {
 
 html[data-theme='metro'] .rail-btn.is-active {
   background: rgb(var(--accent) / 0.14);
-  color: rgb(var(--accent));
+  color: rgb(var(--accent-ink, var(--accent)));
   box-shadow: inset 3px 0 0 rgb(var(--accent));
 }
 
