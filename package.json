@@ -222,8 +222,8 @@
       "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
-    "buildVersion": "26B1V08"
+    "buildVersion": "26B1V09"
   },
-  "buildVersion": "26B1V08",
+  "buildVersion": "26B1V09",
   "productName": "秋夕-PDF阅读器"
 }

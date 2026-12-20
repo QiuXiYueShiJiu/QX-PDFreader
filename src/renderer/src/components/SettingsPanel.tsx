@@ -839,7 +839,7 @@ export function SettingsPanel({ settings, onChange, onClose }: SettingsPanelProp
                 <span className="sb-field-label">双击就用秋夕打开</span>
                 <span className="sb-field-hint">
                   勾上立刻生效，不用再去系统设置点一遍：这里直接改写当前用户的关联，并清掉系统锁定的默认项。
-                  取消勾选就还原。
+                  每种格式显示各自的图标；取消勾选就还原。
                 </span>
               </div>
               <div className="sb-assoc-grid">

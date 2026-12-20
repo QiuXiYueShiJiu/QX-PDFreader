@@ -41,7 +41,13 @@ import {
 } from './settings'
 import type { Annotation, OpenResult } from '@shared/types'
 import { checkForUpdate, currentVersion } from './updater'
-import { ASSOC_EXTS, applyAssociations, isAutoStartOn, setAutoStart } from './associations'
+import {
+  ASSOC_EXTS,
+  applyAssociations,
+  isAutoStartOn,
+  refreshAssociationIcons,
+  setAutoStart
+} from './associations'
 import { registerPdfAdvancedIpc } from './pdf-advanced'
 import { registerPdfToolsIpc } from './pdf-tools'
 import { registerImageToolsIpc } from './image-tools'
@@ -370,6 +376,18 @@ app.whenReady().then(async () => {
    *   用户看到应用「未响应」（26B1V01 修复）。现在 execFile 异步，不阻塞 UI。
    */
   setTimeout(() => {
+    /*
+     * 26B1V09：旧版本把所有格式都指向同一个 ProgID + 主程序图标。
+     * 对用户已经勾选过的格式，只刷新 ProgID 的 DefaultIcon 为各自格式的图标；
+     * 不写 .ext 默认值、不碰 UserChoice，避免改变用户后来选的默认程序。
+     */
+    if (process.platform === 'win32') {
+      try {
+        refreshAssociationIcons(getSettings().associatedExts ?? [])
+      } catch (error) {
+        crashLog('assoc-icons-refresh-failed', String(error))
+      }
+    }
     /* 旧工作副本 / 旧安装包的清理同样不占首屏（目录扫描可能很慢） */
     prunePageCopies()
     pruneUpdatesDir()
