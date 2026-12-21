@@ -29,6 +29,7 @@ import { pathToFileURL } from 'node:url'
 import { PDFDocument, rgb as pdfRgb } from '@cantoo/pdf-lib'
 import { isPathInside, isTrustedFrameUrl } from '@shared/path-guard'
 import { diagEnabled, diagLine, diagLogPath, diagMarkerPath, initDiagLog } from './diag-log'
+import { repairPdfFile } from './pdf-repair'
 import { crashLog, crashLogBytes, crashLogPath, initCrashLog } from './crash-log'
 import { cleanOrphanUninstallEntries, listOrphanUninstallEntries } from './orphan-uninstall'
 import {
@@ -3279,6 +3280,13 @@ function registerIpc(): void {
    *   · 渲染层只需要 await 一个字符串，不用维护一套模态状态机。
    * 返回 'save' | 'discard' | 'cancel'。
    */
+  /* 26B1V12：损坏 PDF 的修复（重建 xref，另存副本，不动原文件） */
+  ipcMain.handle('pdf:repair', async (_e, filePath: unknown) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) return { ok: false, error: '路径无效' }
+    const outDir = join(app.getPath('userData'), 'repaired')
+    return repairPdfFile(filePath, outDir)
+  })
+
   ipcMain.handle('doc:confirm-unsaved', async (_e, fileName: unknown) => {
     const name = typeof fileName === 'string' && fileName ? fileName : '当前文档'
     const { response } = await dialog.showMessageBox(mainWindow ?? undefined!, {

@@ -147,6 +147,8 @@ export interface PdfAppApi {
     >
     /** 有未保存编辑时的原生三选一：保存为 PDF / 不保存 / 取消 */
     confirmUnsaved: (fileName: string) => Promise<'save' | 'discard' | 'cancel'>
+    /** 26B1V12：损坏 PDF 自动修复 */
+    repairPdf: (filePath: string) => Promise<{ ok: boolean; path?: string; action?: string; error?: string }>
   }
   app: {
     /** 选一张图片当阅读区背景 */

@@ -417,7 +417,11 @@ const api = {
      * 直接放行，还是什么都不做（取消关闭/退出）。
      */
     confirmUnsaved: (fileName: string): Promise<'save' | 'discard' | 'cancel'> =>
-      invoke('doc:confirm-unsaved', fileName)
+      invoke('doc:confirm-unsaved', fileName),
+
+    /** 26B1V12：损坏 PDF 自动修复（成功返回修复后副本路径） */
+    repairPdf: (filePath: string): Promise<{ ok: boolean; path?: string; action?: string; error?: string }> =>
+      invoke('pdf:repair', filePath)
   },
 
   /* ---------- 应用级操作 ---------- */

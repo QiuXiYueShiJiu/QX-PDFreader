@@ -57,6 +57,16 @@ export interface DocState {
   wrongPassword: boolean
   /** 提交密码后重新加载文档 */
   submitPassword: (password: string) => void
+  /** 26B1V12：错误看起来是文件结构损坏，可能可以自动修复 */
+  repairable: boolean
+  /** 正在修复 */
+  repairing: boolean
+  /** 修复失败的原因 */
+  repairError: string | null
+  /** 点击「修复」：修好后自动用修复副本重新加载 */
+  repair: () => void
+  /** 放弃修复并关掉提示 */
+  dismissRepair: () => void
 }
 
 /** 加载文档 */
@@ -67,7 +77,12 @@ export function useDocument(filePath: string): DocState {
     loading: false,
     needPassword: false,
     wrongPassword: false,
-    submitPassword: () => {}
+    submitPassword: () => {},
+    repairable: false,
+    repairing: false,
+    repairError: null,
+    repair: () => {},
+    dismissRepair: () => {}
   })
   /* 允许只传变化的字段，其余保持原值（避免每次 setState 都要写全 DocState） */
   const setState = (patch: Partial<DocState>): void => rawSetState((prev) => ({ ...prev, ...patch }))
@@ -75,10 +90,14 @@ export function useDocument(filePath: string): DocState {
 
   /* 用户输入的打开密码；null = 还没输过（第一次加载不带密码） */
   const [password, setPassword] = useState<string | null>(null)
+  /* 26B1V12：修复后的副本路径（覆盖正在打开的文件，换文件时清掉） */
+  const [repairedPath, setRepairedPath] = useState<string | null>(null)
+  const effectivePath = repairedPath ?? filePath
 
-  /* 换文件时把上一次的密码清掉，否则新文件会拿旧密码去试 */
+  /* 换文件时把上一次的密码与修复副本清掉，否则新文件会拿旧密码去试 */
   useEffect(() => {
     setPassword(null)
+    setRepairedPath(null)
   }, [filePath])
   const setLoading = useViewer((s) => s.setLoading)
   const setError = useViewer((s) => s.setError)
@@ -93,7 +112,7 @@ export function useDocument(filePath: string): DocState {
      * （现象是 #root 没有任何子元素），而主进程日志完全看不到痕迹。
      * 因此这里先判空直接返回，绝不把空值交给 getDocument。
      */
-    if (!isLoadablePath(filePath)) {
+    if (!isLoadablePath(effectivePath)) {
       /*
        * ★ 这里必须把 needPassword / wrongPassword 一起清掉。
        *
@@ -113,7 +132,12 @@ export function useDocument(filePath: string): DocState {
     setLoading('正在解析文档…')
 
     const fail = (message: string): void => {
-      setState({ doc: null, error: message, loading: false })
+      /* 26B1V12：结构类错误标记为「也许可以修复」，其余错误照旧 */
+      const lower = message.toLowerCase()
+      const repairable =
+        /invalid pdf|missing pdf|xref|format ?error|unexpected response|corrupt|no pdf|empty|结构/.test(lower) &&
+        !/password|密码/.test(lower)
+      setState({ doc: null, error: message, loading: false, repairable })
       setLoading(null)
       setError(`无法打开文档：${message}`)
     }
@@ -132,7 +156,7 @@ export function useDocument(filePath: string): DocState {
       let docTask: ReturnType<typeof pdfjsLib.getDocument>
       try {
         docTask = pdfjsLib.getDocument({
-          url: toPdfUrl(filePath),
+          url: toPdfUrl(effectivePath),
           // 允许按 Range 分块读取，大文件不必整份载入内存
           /* ★ 审计 P2：这里原来写 false（= 自动拉完整份文件），大文件会一次性吃掉带宽与内存 */
           disableAutoFetch: true,
@@ -202,11 +226,40 @@ export function useDocument(filePath: string): DocState {
       if (loaded) void loaded.destroy()
       if (task) void task.destroy()
     }
-  }, [filePath, password, setLoading, setError])
+  }, [effectivePath, password, setLoading, setError])
 
   /*
    * submitPassword 用闭包里的 setPassword 覆盖占位实现：
    * 密码一进 state，下面的 effect（依赖里有 password）就会重新 getDocument。
    */
-  return { ...state, submitPassword: (next: string) => setPassword(next) }
+  /*
+   * 26B1V12：点「修复」→ 主进程重建 xref 另存副本 → 用副本路径重新加载。
+   * 修复失败把原因留在 repairError，弹框里显示。
+   */
+  const repair = (): void => {
+    const source = effectivePath
+    setState({ repairing: true, repairError: null })
+    void (async () => {
+      try {
+        const res = await window.pdfApp.doc.repairPdf(source)
+        if (!res.ok || !res.path) {
+          setState({ repairing: false, repairError: res.error ?? '修复失败' })
+          return
+        }
+        setState({ repairing: false, repairable: false, repairError: null, error: null, loading: true })
+        setRepairedPath(res.path)
+      } catch (error) {
+        setState({ repairing: false, repairError: error instanceof Error ? error.message : String(error) })
+      }
+    })()
+  }
+
+  const dismissRepair = (): void => setState({ repairable: false, repairError: null })
+
+  return {
+    ...state,
+    submitPassword: (next: string) => setPassword(next),
+    repair,
+    dismissRepair
+  }
 }

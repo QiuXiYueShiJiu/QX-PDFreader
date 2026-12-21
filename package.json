@@ -43,6 +43,10 @@
     "vite": "^5.4.11"
   },
   "build": {
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "appId": "com.qiuxiyue.qxpdfreader",
     "copyright": "Copyright © 2026 秋夕月拾旧",
     "executableName": "QXPDFreader",
@@ -149,9 +153,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "秋夕-PDF阅读器",
-      "artifactName": "秋夕-PDF阅读器-26B1V11-安装程序.${ext}",
+      "artifactName": "秋夕-PDF阅读器-26B1V12-安装程序.${ext}",
       "include": "build/installer.nsh",
-      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V11"
+      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V12"
     },
     "afterPack": "scripts/after-pack.mjs",
     "extraResources": [
@@ -222,8 +226,8 @@
       "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
-    "buildVersion": "26B1V11"
+    "buildVersion": "26B1V12"
   },
-  "buildVersion": "26B1V11",
+  "buildVersion": "26B1V12",
   "productName": "秋夕-PDF阅读器"
 }

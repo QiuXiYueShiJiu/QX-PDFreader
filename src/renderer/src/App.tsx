@@ -225,7 +225,18 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
   }, [])
 
   /* ---------- 文档加载 ---------- */
-  const { doc, error: docError, needPassword, wrongPassword, submitPassword } = useDocument(filePath)
+  const {
+    doc,
+    error: docError,
+    needPassword,
+    wrongPassword,
+    submitPassword,
+    repairable,
+    repairing,
+    repairError,
+    repair,
+    dismissRepair
+  } = useDocument(filePath)
 
   /*
    * 26B1V03：把当前文档/当前页文本真正推给插件宿主（api.document / api.events）。
@@ -749,6 +760,27 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
           closeActiveTab()
         }}
       />
+
+      {/* 26B1V12：文件格式错误 / 损坏 —— 询问是否自动修复 */}
+      {repairable && !needPassword && (
+        <div className="upd-mask" role="dialog" aria-modal="true" aria-labelledby="repair-title">
+          <div className="upd-card" data-repair-dialog="1">
+            <h2 className="upd-title" id="repair-title">Ohno，这个文件有问题</h2>
+            <p className="upd-sub">
+              但是似乎可以修复 —— 常见于下载中断、传输截断或文件头损坏的 PDF。修复会另存一份副本，不会改动原文件。
+            </p>
+            {repairError && <p className="upd-hint upd-hint--error">修复失败：{repairError}</p>}
+            <div className="upd-actions">
+              <button type="button" className="upd-btn upd-btn--primary" data-tb-id="repair-run" disabled={repairing} onClick={repair}>
+                {repairing ? '正在修复…' : '修复'}
+              </button>
+              <button type="button" className="upd-btn" data-tb-id="repair-cancel" disabled={repairing} onClick={dismissRepair}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
 
       
