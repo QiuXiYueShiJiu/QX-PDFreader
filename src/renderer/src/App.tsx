@@ -781,7 +781,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
             onClick={() => exitImmersive()}
             title="退出沉浸模式（Esc）"
           >
-            退出（Esc）
+            {immersive === 'presentation' ? '退出放映（Esc）' : '退出（Esc）'}
           </button>
         </div>
       ) : null}

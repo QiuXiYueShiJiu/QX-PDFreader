@@ -108,9 +108,22 @@
 }
 
 .app.is-presenting .immersive-bar {
-  opacity: 0.22;
-  padding: 4px;
-  background: transparent;
+  /* 26B1V10：原来这里 opacity:0.22 + 透明底，白纸上几乎看不见，用户找不到退出按钮。
+     改成常显的深色胶囊，保证在任意页面底色上都能一眼看到退出入口。 */
+  opacity: 1;
+  padding: 4px 6px;
+  background: rgb(20 22 28 / 0.62);
+}
+
+.app.is-presenting .immersive-bar__exit {
+  height: 26px;
+  border-color: rgb(255 255 255 / 0.6);
+  background: rgb(255 255 255 / 0.2);
+  font-size: 12px;
+}
+
+.app.is-presenting .immersive-bar__exit:hover {
+  background: rgb(255 255 255 / 0.34);
 }
 
 .immersive-bar__exit:hover {

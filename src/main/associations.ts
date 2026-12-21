@@ -24,8 +24,9 @@
  *   几个 ProgID 和默认值，不影响别人。
  */
 
-import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { app } from 'electron'
 import {
@@ -43,24 +44,32 @@ const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 const RUN_VALUE = 'QiuXiPDFReader'
 const CAP_KEY = `HKCU\\Software\\${APP_NAME}\\Capabilities`
 
-/** 同步调用 reg.exe 修改注册表（失败静默，例如删除不存在的键）。 */
-function reg(args: string[]): void {
+const execFileAsync = promisify(execFile)
+
+/**
+ * 异步调用 reg.exe 修改注册表（失败静默，例如删除不存在的键）。
+ *
+ * 26B1V10：这里原来是 execFileSync。一次「刷新图标」要写十来个格式、
+ * 每个格式 6 条键，等于同步拉起六十来个 reg.exe 子进程把主进程卡住；
+ * 而且启动后 3 秒就跑，正好卡在窗口刚出来时 —— 用户体感就是「打开很慢」。
+ */
+async function reg(args: string[]): Promise<void> {
   try {
-    execFileSync('reg.exe', args, { stdio: 'ignore', windowsHide: true })
+    await execFileAsync('reg.exe', args, { windowsHide: true })
   } catch {
     /* 键不存在时 del 会返回非 0，忽略即可 */
   }
 }
 
 /** 读某个后缀当前的默认 ProgID；没有就返回空串 */
-function currentDefault(ext: string): string {
+async function currentDefault(ext: string): Promise<string> {
   try {
-    const out = execFileSync(
+    const { stdout } = await execFileAsync(
       'reg.exe',
       ['query', `HKCU\\Software\\Classes\\${ext}`, '/ve'],
       { encoding: 'utf8', windowsHide: true }
     )
-    const m = out.match(/REG_SZ\s+(.+)$/m)
+    const m = stdout.match(/REG_SZ\s+(.+)$/m)
     return m ? m[1].trim() : ''
   } catch {
     return ''
@@ -68,12 +77,12 @@ function currentDefault(ext: string): string {
 }
 
 /** 向指定注册表键写入一个 REG_SZ 值。 */
-function setValue(key: string, name: string, value: string): void {
-  reg(['add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
+async function setValue(key: string, name: string, value: string): Promise<void> {
+  await reg(['add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'])
 }
 
 /** 写入某个格式的 ProgID：打开命令 + 该格式自己的 DefaultIcon。 */
-function writeProgId(ext: string, exe: string): void {
+async function writeProgId(ext: string, exe: string): Promise<void> {
   const info = assocIconInfo(ext)
   if (!info) return
   const key = `HKCU\\Software\\Classes\\${info.progId}`
@@ -81,11 +90,11 @@ function writeProgId(ext: string, exe: string): void {
   const icon =
     resolveAssocIcon(info.iconFile, process.resourcesPath, app.getAppPath(), existsSync) ??
     `"${exe}",0`
-  reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', info.description, '/f'])
-  reg(['add', `${key}\\DefaultIcon`, '/ve', '/t', 'REG_SZ', '/d', icon, '/f'])
-  reg(['add', `${key}\\shell`, '/ve', '/t', 'REG_SZ', '/d', 'open', '/f'])
-  reg(['add', `${key}\\shell\\open`, '/ve', '/t', 'REG_SZ', '/d', '用秋夕-PDF阅读器打开', '/f'])
-  reg([
+  await reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', info.description, '/f'])
+  await reg(['add', `${key}\\DefaultIcon`, '/ve', '/t', 'REG_SZ', '/d', icon, '/f'])
+  await reg(['add', `${key}\\shell`, '/ve', '/t', 'REG_SZ', '/d', 'open', '/f'])
+  await reg(['add', `${key}\\shell\\open`, '/ve', '/t', 'REG_SZ', '/d', '用秋夕-PDF阅读器打开', '/f'])
+  await reg([
     'add',
     `${key}\\shell\\open\\command`,
     '/ve',
@@ -98,23 +107,23 @@ function writeProgId(ext: string, exe: string): void {
 }
 
 /** 通知资源管理器：关联变了，图标和双击行为要重新读。 */
-function notifyShell(): void {
+async function notifyShell(): Promise<void> {
   try {
-    execFileSync(
+    await execFileAsync(
       'rundll32.exe',
       ['shell32.dll,SHChangeNotify', '0x08000000', '0', '0,0'],
-      { stdio: 'ignore', windowsHide: true }
+      { windowsHide: true }
     )
   } catch {
     /* 通知失败不影响关联本身 */
   }
   try {
     /* Win10/11 上 SHChangeNotify 不一定清掉旧图标缓存，ie4uinit -show 才真正重建 */
-    execFileSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'ie4uinit.exe'), ['-show'], {
-      stdio: 'ignore',
-      windowsHide: true,
-      timeout: 15000
-    })
+    await execFileAsync(
+      join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'ie4uinit.exe'),
+      ['-show'],
+      { windowsHide: true, timeout: 15000 }
+    )
   } catch {
     /* 清缓存失败也不影响关联本身 */
   }
@@ -126,14 +135,36 @@ function notifyShell(): void {
  * 用途：旧版本把统一软件图标写进了 ProgID；升级到 26B1V09 后启动时调一次，
  * 用户无需去设置页重新勾选就能看到 PDF / PNG / JPG 各自的图标。
  */
-export function refreshAssociationIcons(exts: string[]): void {
+/**
+ * 刷新标记文件的内容：记录「已经按哪种图标方案刷新过哪些后缀」。
+ * 26B1V10 之前每次启动都盲刷六十来条注册表，属于无谓开销；有了标记，
+ * 正常启动零子进程，只有升级/改勾选后才刷一次。
+ */
+const ASSOC_ICON_SCHEMA = '26B1V09-per-format'
+export function assocIconStamp(exts: string[]): string {
+  return ASSOC_ICON_SCHEMA + '|' + ASSOC_EXTS.filter((e) => exts.includes(e)).join(',')
+}
+
+export async function refreshAssociationIcons(
+  exts: string[],
+  markerPath?: string
+): Promise<void> {
   if (process.platform !== 'win32') return
   const wanted = ASSOC_EXTS.filter((ext) => exts.includes(ext))
+  if (wanted.length === 0) return
+  const stamp = assocIconStamp(wanted)
+  if (markerPath) {
+    try {
+      if (readFileSync(markerPath, 'utf8') === stamp) return
+    } catch {
+      /* 还没有标记：第一次跑 */
+    }
+  }
   for (const ext of wanted) {
-    writeProgId(ext, process.execPath)
+    await writeProgId(ext, process.execPath)
     const info = assocIconInfo(ext)
     if (!info) continue
-    reg([
+    await reg([
       'add',
       `HKCU\\Software\\Classes\\SystemFileAssociations\\${ext}\\OpenWithProgids`,
       '/v',
@@ -145,7 +176,14 @@ export function refreshAssociationIcons(exts: string[]): void {
       '/f'
     ])
   }
-  if (wanted.length > 0) notifyShell()
+  await notifyShell()
+  if (markerPath) {
+    try {
+      writeFileSync(markerPath, stamp, 'utf8')
+    } catch {
+      /* 标记写不进去只是下次会再刷一遍，不影响功能 */
+    }
+  }
 }
 
 /**
@@ -153,7 +191,9 @@ export function refreshAssociationIcons(exts: string[]): void {
  *
  * 传空数组 = 撤销：把 `.ext` 的默认值和 UserChoice 都删掉，交还给系统默认。
  */
-export function applyAssociations(exts: string[]): { ok: boolean; applied: string[]; error?: string } {
+export async function applyAssociations(
+  exts: string[]
+): Promise<{ ok: boolean; applied: string[]; error?: string }> {
   /* Windows 注册表（reg.exe）专用；Linux/macOS 上直接返回空结果，避免 spawn 失败 */
   if (process.platform !== 'win32') return { ok: false, applied: [], error: '当前系统不支持修改文件关联' }
   const wanted = ASSOC_EXTS.filter((e) => exts.includes(e))
@@ -161,7 +201,7 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
 
   try {
     /* 1) 每种格式独立 ProgID：DefaultIcon / shell open command / 打开方式名称 */
-    for (const ext of wanted) writeProgId(ext, exe)
+    for (const ext of wanted) await writeProgId(ext, exe)
 
     /*
      * 2) 只处理「用户这次勾了」的后缀，未勾的一个字都不写。
@@ -174,21 +214,21 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
       const info = assocIconInfo(ext)
       if (!info) continue
       const key = `HKCU\\Software\\Classes\\${ext}`
-      reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', info.progId, '/f'])
-      reg(['add', `${key}\\OpenWithProgids`, '/v', info.progId, '/t', 'REG_SZ', '/d', '', '/f'])
+      await reg(['add', key, '/ve', '/t', 'REG_SZ', '/d', info.progId, '/f'])
+      await reg(['add', `${key}\\OpenWithProgids`, '/v', info.progId, '/t', 'REG_SZ', '/d', '', '/f'])
       /* 旧版把所有格式都塞进 QiuXi.PDFReader，这里把那条旧记录撤掉 */
       if (info.progId !== LEGACY_PROGID) {
-        reg(['delete', `${key}\\OpenWithProgids`, '/v', LEGACY_PROGID, '/f'])
+        await reg(['delete', `${key}\\OpenWithProgids`, '/v', LEGACY_PROGID, '/f'])
       }
       if (info.perceivedType) {
-        reg(['add', key, '/v', 'PerceivedType', '/t', 'REG_SZ', '/d', info.perceivedType, '/f'])
+        await reg(['add', key, '/v', 'PerceivedType', '/t', 'REG_SZ', '/d', info.perceivedType, '/f'])
       }
-      reg([
+      await reg([
         'delete',
         `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${ext}\\UserChoice`,
         '/f'
       ])
-      reg([
+      await reg([
         'add',
         `HKCU\\Software\\Classes\\SystemFileAssociations\\${ext}\\OpenWithProgids`,
         '/v',
@@ -211,13 +251,13 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
       const info = assocIconInfo(ext)
       if (!info) continue
       const key = `HKCU\\Software\\Classes\\${ext}`
-      const current = currentDefault(ext)
+      const current = await currentDefault(ext)
       if (current === info.progId || current === LEGACY_PROGID) {
-        reg(['delete', key, '/ve', '/f'])
+        await reg(['delete', key, '/ve', '/f'])
       }
-      reg(['delete', `${key}\\OpenWithProgids`, '/v', info.progId, '/f'])
-      reg(['delete', `${key}\\OpenWithProgids`, '/v', LEGACY_PROGID, '/f'])
-      reg([
+      await reg(['delete', `${key}\\OpenWithProgids`, '/v', info.progId, '/f'])
+      await reg(['delete', `${key}\\OpenWithProgids`, '/v', LEGACY_PROGID, '/f'])
+      await reg([
         'delete',
         `HKCU\\Software\\Classes\\SystemFileAssociations\\${ext}\\OpenWithProgids`,
         '/v',
@@ -237,19 +277,19 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
       if (!usedProgIds.has(progId)) reg(['delete', `HKCU\\Software\\Classes\\${progId}`, '/f'])
     }
     /* 老版本 1.0.x 的统一图片 ProgID，已由独立 ProgID 取代 */
-    reg(['delete', 'HKCU\\Software\\Classes\\QiuXiImage', '/f'])
+    await reg(['delete', 'HKCU\\Software\\Classes\\QiuXiImage', '/f'])
 
     /* 4) 「设置 → 默认应用」里能按应用名找到我们（Capabilities） */
-    setValue(CAP_KEY, 'ApplicationName', APP_NAME)
-    setValue(CAP_KEY, 'ApplicationDescription', '上课能批注的 PDF 阅读器，支持 PDF 与常见图片')
-    reg(['add', `${CAP_KEY}\\FileAssociations`, '/f'])
+    await setValue(CAP_KEY, 'ApplicationName', APP_NAME)
+    await setValue(CAP_KEY, 'ApplicationDescription', '上课能批注的 PDF 阅读器，支持 PDF 与常见图片')
+    await reg(['add', `${CAP_KEY}\\FileAssociations`, '/f'])
     for (const ext of ASSOC_EXTS) {
       const info = assocIconInfo(ext)
       if (!info) continue
       if (wanted.includes(ext)) setValue(`${CAP_KEY}\\FileAssociations`, ext, info.progId)
       else reg(['delete', `${CAP_KEY}\\FileAssociations`, '/v', ext, '/f'])
     }
-    reg([
+    await reg([
       'add',
       'HKCU\\Software\\RegisteredApplications',
       '/v',
@@ -261,7 +301,7 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
       '/f'
     ])
 
-    notifyShell()
+    await notifyShell()
     return { ok: true, applied: wanted }
   } catch (error) {
     return { ok: false, applied: [], error: String(error) }
@@ -275,7 +315,7 @@ export function applyAssociations(exts: string[]): { ok: boolean; applied: strin
  * 用 app.getPath('exe') 而不是 process.execPath：打包后两者相同，
  * 但开发态下 execPath 是 electron.exe，不加参数会起个空白窗口。
  */
-export function setAutoStart(enabled: boolean): { ok: boolean; error?: string } {
+export async function setAutoStart(enabled: boolean): Promise<{ ok: boolean; error?: string }> {
   if (process.platform !== 'win32') return { ok: false, error: '当前系统不支持修改 Windows 开机自启' }
   try {
     if (enabled) {
@@ -283,9 +323,19 @@ export function setAutoStart(enabled: boolean): { ok: boolean; error?: string } 
        * --background：隐藏启动（开机自启），但保留后台节流；
        * 不要用 --hidden（那是自动化测试专用，会关闭节流一直全速跑）。
        */
-      reg(['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', `"${app.getPath('exe')}" --background`, '/f'])
+      await reg([
+        'add',
+        RUN_KEY,
+        '/v',
+        RUN_VALUE,
+        '/t',
+        'REG_SZ',
+        '/d',
+        `"${app.getPath('exe')}" --background`,
+        '/f'
+      ])
     } else {
-      reg(['delete', RUN_KEY, '/v', RUN_VALUE, '/f'])
+      await reg(['delete', RUN_KEY, '/v', RUN_VALUE, '/f'])
     }
     return { ok: true }
   } catch (error) {
@@ -294,10 +344,10 @@ export function setAutoStart(enabled: boolean): { ok: boolean; error?: string } 
 }
 
 /** 当前开机自启是否开着（读注册表，不靠设置文件猜） */
-export function isAutoStartOn(): boolean {
+export async function isAutoStartOn(): Promise<boolean> {
   if (process.platform !== 'win32') return false
   try {
-    execFileSync('reg.exe', ['query', RUN_KEY, '/v', RUN_VALUE], { stdio: 'ignore', windowsHide: true })
+    await execFileAsync('reg.exe', ['query', RUN_KEY, '/v', RUN_VALUE], { windowsHide: true })
     return true
   } catch {
     return false

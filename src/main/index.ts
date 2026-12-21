@@ -382,11 +382,10 @@ app.whenReady().then(async () => {
      * 不写 .ext 默认值、不碰 UserChoice，避免改变用户后来选的默认程序。
      */
     if (process.platform === 'win32') {
-      try {
-        refreshAssociationIcons(getSettings().associatedExts ?? [])
-      } catch (error) {
-        crashLog('assoc-icons-refresh-failed', String(error))
-      }
+      void refreshAssociationIcons(
+        getSettings().associatedExts ?? [],
+        join(app.getPath('userData'), 'assoc-icons.json')
+      ).catch((error) => crashLog('assoc-icons-refresh-failed', String(error)))
     }
     /* 旧工作副本 / 旧安装包的清理同样不占首屏（目录扫描可能很慢） */
     prunePageCopies()
@@ -3343,17 +3342,17 @@ function registerIpc(): void {
  */
 /* ---------- 文件关联 / 开机自启（WPS 那套：勾了就静默接管） ---------- */
 ipcMain.handle('assoc:list', () => ({ exts: ASSOC_EXTS, current: getSettings().associatedExts ?? [] }))
-ipcMain.handle('assoc:apply', (_e, exts: unknown) => {
+ipcMain.handle('assoc:apply', async (_e, exts: unknown) => {
   const list = Array.isArray(exts) ? exts.map((x) => String(x)) : []
-  const result = applyAssociations(list)
+  const result = await applyAssociations(list)
   if (result.ok) patchSettings({ associatedExts: result.applied })
   return result
 })
-ipcMain.handle('assoc:autostart', (_e, on: unknown) => {
+ipcMain.handle('assoc:autostart', async (_e, on: unknown) => {
   const enabled = Boolean(on)
-  const result = setAutoStart(enabled)
+  const result = await setAutoStart(enabled)
   if (result.ok) patchSettings({ autoStart: enabled })
-  return { ...result, on: isAutoStartOn() }
+  return { ...result, on: await isAutoStartOn() }
 })
 ipcMain.handle('assoc:autostart-state', () => isAutoStartOn())
 
