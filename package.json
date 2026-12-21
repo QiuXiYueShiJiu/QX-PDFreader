@@ -153,9 +153,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "秋夕-PDF阅读器",
-      "artifactName": "秋夕-PDF阅读器-26B1V12-安装程序.${ext}",
+      "artifactName": "秋夕-PDF阅读器-26B1V13-安装程序.${ext}",
       "include": "build/installer.nsh",
-      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V12"
+      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V13"
     },
     "afterPack": "scripts/after-pack.mjs",
     "extraResources": [
@@ -226,8 +226,8 @@
       "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
-    "buildVersion": "26B1V12"
+    "buildVersion": "26B1V13"
   },
-  "buildVersion": "26B1V12",
+  "buildVersion": "26B1V13",
   "productName": "秋夕-PDF阅读器"
 }

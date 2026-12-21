@@ -143,7 +143,7 @@ RequestExecutionLevel admin
 ;   整个 app 解到临时目录，用户看到的就是「双击后半天没反应」。
 ;   zlib 解压速度是 LZMA 的十倍以上（体积从约 95 MB 增到约 143 MB），
 ;   换来安装窗口几乎立刻出现；文件写入阶段再由 installer-mode rename 免去二次复制。
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 VIProductVersion "${numeric}"
 VIAddVersionKey /LANG=2052 "ProductName" "${productName}"
 VIAddVersionKey /LANG=2052 "CompanyName" "${publisher}"
@@ -191,7 +191,7 @@ SilentInstall silent
 AutoCloseWindow true
 ShowInstDetails nevershow
 RequestExecutionLevel admin
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 VIProductVersion "${numeric}"
 VIAddVersionKey /LANG=2052 "ProductName" "${productName} 卸载程序"
 VIAddVersionKey /LANG=2052 "CompanyName" "${publisher}"
