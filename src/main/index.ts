@@ -850,7 +850,7 @@ function isPathAllowed(p: string): boolean {
    * 工作副本（pages/）与图片缓存（image-cache/）在 userData 之下，
    * 判定交给 isPathInside —— 分隔符与「前缀≠包含」两个坑都由它统一处理。
    */
-  for (const sub of ['pages', 'image-cache']) {
+  for (const sub of ['pages', 'image-cache', 'repaired']) {
     if (isPathInside(join(ud, sub), p)) return true
   }
   return false
@@ -1542,6 +1542,17 @@ function createMainWindow(): void {
    */
   const searchParts: string[] = []
   if (process.argv.includes('--test-hooks')) searchParts.push('test-hooks=1')
+  /* 26B1V14：启动页图标跟随「这次要打开的文件」格式 */
+  {
+    const candidates = [DETACHED_FILE, ...process.argv.slice(1)].filter(
+      (a): a is string => typeof a === 'string' && /\.(pdf|png|jpe?g|webp|bmp|gif|ico|tiff?)$/i.test(a)
+    )
+    const first = candidates.find((a) => existsSync(a))
+    if (first) {
+      const ext = extname(first).slice(1).toLowerCase()
+      searchParts.push(`splash=${ext === 'jpeg' ? 'jpg' : ext === 'tif' ? 'tiff' : ext}`)
+    }
+  }
   if (DETACHED_WINDOW && DETACHED_FILE) {
     searchParts.push(`open=${encodeURIComponent(DETACHED_FILE)}`)
     searchParts.push(`page=${DETACHED_PAGE}`)

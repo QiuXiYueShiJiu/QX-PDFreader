@@ -28,7 +28,7 @@ const PRODUCT = '秋夕-PDF阅读器'
 /** 三段式，给 npm / semver（26S1V01 不满足 semver 规范，这里取对应的数字三段式） */
 const SEMVER = '26.2.1'
 /** 展示型版本号，写进界面、安装包文件名与 exe 版本信息 */
-const WIN_VERSION = '26B1V13'
+const WIN_VERSION = '26B1V14'
 
 const path = 'package.json'
 const pkg = JSON.parse(readFileSync(path, 'utf8'))
