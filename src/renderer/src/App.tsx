@@ -20,30 +20,22 @@
  * 便于统一判断「是否正在输入框里打字」而决定要不要拦截按键。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, Suspense, lazy, useState } from 'react'
 import { useViewer } from './store'
-import { useDocument, DocumentView } from './components/DocumentView'
-import { Sidebar } from './components/Sidebar'
+import { useDocument } from './use-document'
 import { TitleBar } from './components/TitleBar'
 import { TabBar } from './components/TabBar'
 import { StatusBar, Toolbar } from './components/Toolbar'
-import { SettingsPanel } from './components/SettingsPanel'
 import { RecentFiles } from './components/RecentFiles'
 import { LeftRail } from './components/LeftRail'
 import { RightRail } from './components/RightRail'
 import { DrawToolbar } from './components/DrawToolbar'
 import { BottomDock } from './components/BottomDock'
 import { PasswordPrompt } from './components/PasswordPrompt'
-import { ToolsPanel } from './components/ToolsPanel'
 import { ScreenMask } from './components/ScreenMask'
 import { UpdateDialog } from './components/UpdateDialog'
-import { FeatureTour } from './components/FeatureTour'
 import { DisclaimerToast } from './components/DisclaimerToast'
-import { MarketPanel } from './components/MarketPanel'
-import { PluginStore } from './components/PluginStore'
 import { PluginOverlay } from './components/PluginOverlay'
-import { ComparePane } from './components/ComparePane'
-import { ImageToolsPanel } from './components/ImageToolsPanel'
 import { useDropZone } from './hooks/useDropZone'
 import { exportNow, guardUnsaved, installCloseGuard, registerExporter } from './close-guard'
 
@@ -51,6 +43,21 @@ import { exportNow, guardUnsaved, installCloseGuard, registerExporter } from './
  * 应用主界面根组件：组合顶部功能区、左右栏、底部悬浮画笔条、各面板浮层，
  * 并负责初始化 store、加载文档批注、注册关闭守卫与文件拖放。
  */
+/*
+ * 首屏瘦身（26B1V11）：下面这些组件体积大（DocumentView 还带 pdf.js），
+ * 但首屏空状态并不需要它们。改为按需加载：
+ * 窗口先画出标题栏 / 工具栏 / 最近文件，用户真打开文档或点开面板时再拉对应分块。
+ */
+const DocumentView = lazy(() => import('./components/DocumentView').then((m) => ({ default: m.DocumentView })))
+const Sidebar = lazy(() => import('./components/Sidebar').then((m) => ({ default: m.Sidebar })))
+const ToolsPanel = lazy(() => import('./components/ToolsPanel').then((m) => ({ default: m.ToolsPanel })))
+const SettingsPanel = lazy(() => import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })))
+const MarketPanel = lazy(() => import('./components/MarketPanel').then((m) => ({ default: m.MarketPanel })))
+const PluginStore = lazy(() => import('./components/PluginStore').then((m) => ({ default: m.PluginStore })))
+const FeatureTour = lazy(() => import('./components/FeatureTour').then((m) => ({ default: m.FeatureTour })))
+const ImageToolsPanel = lazy(() => import('./components/ImageToolsPanel').then((m) => ({ default: m.ImageToolsPanel })))
+const ComparePane = lazy(() => import('./components/ComparePane').then((m) => ({ default: m.ComparePane })))
+
 export default function App(): JSX.Element {
   const init = useViewer((s) => s.init)
   const settings = useViewer((s) => s.settings)
@@ -669,7 +676,11 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
         <LeftRail />
 
         {/* 页面导航栏（缩略图/目录/搜索），可由左侧条开关 */}
-        {showSidebar ? <Sidebar doc={doc} width={210} /> : null}
+        {showSidebar ? (
+        <Suspense fallback={null}>
+          <Sidebar doc={doc} width={210} />
+        </Suspense>
+      ) : null}
 
         <div className="app__viewer" ref={viewerRef}>
           {/*
@@ -682,16 +693,24 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
           <div className="app__main" ref={mainRef}>
           {/* 手绘模式下的 PPT 式墨迹工具条，悬浮在阅读区底部 */}
           {doc && viewSize.width > 0 ? (
-            <DocumentView
-              doc={doc}
-              viewWidth={viewSize.width}
-              viewHeight={viewSize.height}
-              singlePage={singlePage}
-              facing={facing}
-              annotations={annotations}
-              onCreateAnnotation={(input) => void addAnnotation(input)}
-              onEraseAt={(page, x, y, radius) => void eraseAt(page, x, y, radius)}
-            />
+            <Suspense
+              fallback={
+                <div className="empty" data-doc-loading="1">
+                  <h2 className="empty__title">正在准备页面…</h2>
+                </div>
+              }
+            >
+              <DocumentView
+                doc={doc}
+                viewWidth={viewSize.width}
+                viewHeight={viewSize.height}
+                singlePage={singlePage}
+                facing={facing}
+                annotations={annotations}
+                onCreateAnnotation={(input) => void addAnnotation(input)}
+                onEraseAt={(page, x, y, radius) => void eraseAt(page, x, y, radius)}
+              />
+            </Suspense>
           ) : (
             <EmptyState
               hasDoc={hasDoc}
@@ -703,7 +722,11 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
             />
           )}
           </div>
-            {compareOpen ? <ComparePane /> : null}
+            {compareOpen ? (
+              <Suspense fallback={null}>
+                <ComparePane />
+              </Suspense>
+            ) : null}
           </div>
         </div>
 
@@ -740,10 +763,16 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
       <DisclaimerToast />
       {/* 版本更新：右下角浮层，自动下载、下完再问装不装 */}
       <UpdateDialog />
-      <FeatureTour open={tourOpen} onClose={closeTour} />
-      <MarketPanel />
+      <Suspense fallback={null}>
+        <FeatureTour open={tourOpen} onClose={closeTour} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <MarketPanel />
+      </Suspense>
       {/* 插件商店：右栏入口打开，与主题商店（设置→外观）分家 */}
-      <PluginStore />
+      <Suspense fallback={null}>
+        <PluginStore />
+      </Suspense>
       {/* 插件界面层：四角悬浮小组件（26B1V03，如右下角时钟） */}
       <PluginOverlay />
 
@@ -751,21 +780,29 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
         图片工具（编辑 / 调色 / 滤镜 / 格式转换 / 批量压缩）。
         自带右下角开关与右侧滑出抽屉，这里只挂载，不传 props。
       */}
-      <ImageToolsPanel />
+      <Suspense fallback={null}>
+        <ImageToolsPanel />
+      </Suspense>
 
 
       {/*
         PDF 工具箱（合并 / 拆分 / 水印 / 压缩 / 加解密 / 图片互转 / Office→PDF）。
         与设置面板互斥由 store 的 setShowTools / setShowSettings 保证。
       */}
-      {showTools ? <ToolsPanel onClose={() => setShowTools(false)} /> : null}
+      {showTools ? (
+        <Suspense fallback={null}>
+          <ToolsPanel onClose={() => setShowTools(false)} />
+        </Suspense>
+      ) : null}
 
       {showSettings ? (
-        <SettingsPanel
-          settings={settings}
-          onChange={onSettingsChange}
-          onClose={() => setShowSettings(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsPanel
+            settings={settings}
+            onChange={onSettingsChange}
+            onClose={() => setShowSettings(false)}
+          />
+        </Suspense>
       ) : null}
 
       {/* 沉浸模式（放映 / 阅读）下的退出入口与提示 */}

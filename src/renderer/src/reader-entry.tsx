@@ -11,31 +11,8 @@
 
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import * as pdfjsLib from 'pdfjs-dist'
 import App from './App'
 import { useViewer } from './store'
-import { decodeStroke, encodeStroke } from './ink-engine'
-import {
-  extractEmbeddedImages,
-  extractTablePages,
-  extractTextPages,
-  openPdfForTools,
-  readMetadata,
-  readOutline,
-  renderLongImages,
-  renderPdfPages,
-  renderRedactedPage,
-  renderWatermarkImage
-} from './pdf-tools'
-import {
-  buildCompareHtmlReport,
-  buildCompareTextReport,
-  comparePageTexts,
-  composeSideBySidePage,
-  diffLines
-} from './pdf-compare'
-import { batchPdfToImages } from './batch-images'
-import { clampNumber, normalizeMarketItem, normalizeMarketList, toRgbTriple } from './market-validate'
 import './styles/base.css'
 import './styles/viewer.css'
 import './styles/viewer-compat.css'
@@ -95,7 +72,38 @@ const onboardingMode = new URLSearchParams(window.location.search).get('page') =
 
 const exposeTestHooks = new URLSearchParams(window.location.search).get('test-hooks') === '1'
 
-if (exposeTestHooks) {
+/** 测试挂钩：仅在 ?test-hooks=1 时动态加载——生产包首屏不解析 pdf.js / 工具箱。 */
+async function installTestHooks(): Promise<void> {
+  const [pdfjsLib, pdfTools, pdfCompare, pdfBatchMod, marketValidate, ink] = await Promise.all([
+    import('pdfjs-dist'),
+    import('./pdf-tools'),
+    import('./pdf-compare'),
+    import('./batch-images'),
+    import('./market-validate'),
+    import('./ink-engine')
+  ])
+  const {
+    extractEmbeddedImages,
+    extractTablePages,
+    extractTextPages,
+    openPdfForTools,
+    readMetadata,
+    readOutline,
+    renderLongImages,
+    renderPdfPages,
+    renderRedactedPage,
+    renderWatermarkImage
+  } = pdfTools
+  const {
+    buildCompareHtmlReport,
+    buildCompareTextReport,
+    comparePageTexts,
+    composeSideBySidePage,
+    diffLines
+  } = pdfCompare
+  const { batchPdfToImages } = pdfBatchMod
+  const { clampNumber, normalizeMarketItem, normalizeMarketList, toRgbTriple } = marketValidate
+  const { decodeStroke, encodeStroke } = ink
   const w = window as unknown as Record<string, unknown>
   w.__store = useViewer
   w.__inkTest = { encodeStroke, decodeStroke }
@@ -103,8 +111,7 @@ if (exposeTestHooks) {
    * PDF 工具箱的渲染侧函数也开放给测试脚本。
    * 「压缩」「PDF→图片」「水印」这几条链的真正难点在主进程与 pdf.js 之间：
    * 参数是否传对、页面尺寸是否保持、ArrayBuffer 过 IPC 有没有被截断。
-   * 只验主进程拿不到这些函数，只验界面又看不出数据，故统一挂在这里，
-   * 与 __store 同一开关，生产包不带 ?test-hooks=1 时完全不存在。
+   * 只验主进程拿不到这些函数，只验界面又看不出数据，故统一挂在这里。
    */
   w.__pdfTools = {
     openPdfForTools,
@@ -118,11 +125,7 @@ if (exposeTestHooks) {
     renderRedactedPage,
     extractEmbeddedImages
   }
-  /*
-   * pdf.js 的 OPS 常量也挂出来：图片提取用例需要核对
-   * 「哪些算子代表图片」的确切数值（不同 pdf.js 版本增删过成员），
-   * 让脚本读真实常量而不是猜数字。同样受 --test-hooks 门控。
-   */
+  /* pdf.js 的 OPS 常量也挂出来（图片提取用例要核对确切数值）。 */
   w.__pdfOps = pdfjsLib.OPS
   /* 比较功能的纯函数（逐页差异/报告生成/并排对照页）也开放给验证脚本 */
   w.__pdfCompare = {
@@ -134,20 +137,11 @@ if (exposeTestHooks) {
   }
   /* 批量导图（多份 PDF → 图片）开放给验证脚本 */
   w.__pdfBatch = { batchPdfToImages }
-  /*
-   * 主题商店清单的归一函数也挂出来（2.0.0 B9）。
-   * 清单里有「可选项坏掉只当没写、配色缺一个就整条丢弃」这类规则，
-   * 只验界面看不出「坏包到底是被丢了还是被修好了」；把纯函数交给脚本，
-   * 就能对着真实输入断言输出，而不用为了测试在界面里造一堆假数据。
-   */
+  /* 主题商店清单的归一函数也挂出来（2.0.0 B9）。 */
   w.__marketNormalize = { list: normalizeMarketList, item: normalizeMarketItem, toRgbTriple, clampNumber }
   /*
    * ★ 这个标记给组件读：只有它是 true 时，组件才会把自己的内部对象
    *   （目前是 pdf.js 的 PDFDocumentProxy）挂到 window 上。
-   *   之所以要一个显式标记而不是让组件各自读 location.search：
-   *     ① 组件树里读 URL 会散落一堆重复判断，容易漏掉某个分支；
-   *     ② 挂钩开关集中在这一个地方，审「生产包有没有后门」时只看这里。
-   *   生产包正常启动不会带 ?test-hooks=1，因此等于不存在。
    */
   w.__testHooks = true
   console.log('[test] 已挂载测试挂钩')
@@ -209,17 +203,21 @@ async function bootstrap(): Promise<void> {
     return
   }
 
-  let thumbMode = false
+  /* 缩略图窗口由主进程以 ?thumb=1 打开：用查询参数同步判断，
+     不再在挂载前 await 一次 IPC（那会让首屏至少多等一个来回）。 */
+  const thumbQuery = new URLSearchParams(window.location.search).get('thumb') === '1'
   if (api?.thumb) {
     let pdfPath = ''
     let width = 512
-    try {
-      const task = await api.thumb.task()
-      thumbMode = task.mode
-      pdfPath = task.pdfPath
-      width = task.width || 512
-    } catch (err) {
-      console.warn('[thumb] 取任务失败', err)
+    const thumbMode = thumbQuery
+    if (thumbMode) {
+      try {
+        const task = await api.thumb.task()
+        pdfPath = task.pdfPath
+        width = task.width || 512
+      } catch (err) {
+        console.warn('[thumb] 取任务失败', err)
+      }
     }
 
     if (thumbMode) {
@@ -273,4 +271,8 @@ async function bootstrap(): Promise<void> {
 }
 
 hookErrorReporting()
-void bootstrap()
+if (exposeTestHooks) {
+  void installTestHooks().finally(() => void bootstrap())
+} else {
+  void bootstrap()
+}

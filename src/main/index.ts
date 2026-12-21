@@ -1299,8 +1299,12 @@ function createMainWindow(): void {
     height: 940,
     minWidth: 900,
     minHeight: 600,
-    // 隐藏模式下全程不显示窗口
-    show: false,
+    /*
+     * 26B1V11：主窗口激活即显示（先由 index.html 里的静态启动页占位），
+     * 不等整包脚本解析完才出画面 —— 用户双击后基本立刻能看到窗口。
+     * 隐藏 / 录屏模式仍不显示。
+     */
+    show: !HIDDEN_MODE && !CAPTURE_MODE,
     backgroundColor: themeWindowBackground(settings.theme),
     title: '秋夕-PDF阅读器',
     // 无边框 + 自绘标题栏，便于在一体机上做更大的点击区域
