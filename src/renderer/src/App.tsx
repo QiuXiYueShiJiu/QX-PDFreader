@@ -39,14 +39,11 @@ import { PluginOverlay } from './components/PluginOverlay'
 import { useDropZone } from './hooks/useDropZone'
 import { exportNow, guardUnsaved, installCloseGuard, registerExporter } from './close-guard'
 
-/**
- * 应用主界面根组件：组合顶部功能区、左右栏、底部悬浮画笔条、各面板浮层，
- * 并负责初始化 store、加载文档批注、注册关闭守卫与文件拖放。
- */
 /*
  * 首屏瘦身（26B1V11）：下面这些组件体积大（DocumentView 还带 pdf.js），
  * 但首屏空状态并不需要它们。改为按需加载：
  * 窗口先画出标题栏 / 工具栏 / 最近文件，用户真打开文档或点开面板时再拉对应分块。
+ * 每个 lazy 都用 Suspense 包裹，分块未到位时按位置显示 null 或「正在准备页面…」。
  */
 const DocumentView = lazy(() => import('./components/DocumentView').then((m) => ({ default: m.DocumentView })))
 const Sidebar = lazy(() => import('./components/Sidebar').then((m) => ({ default: m.Sidebar })))
@@ -58,6 +55,10 @@ const FeatureTour = lazy(() => import('./components/FeatureTour').then((m) => ({
 const ImageToolsPanel = lazy(() => import('./components/ImageToolsPanel').then((m) => ({ default: m.ImageToolsPanel })))
 const ComparePane = lazy(() => import('./components/ComparePane').then((m) => ({ default: m.ComparePane })))
 
+/**
+ * 应用主界面根组件：组合顶部功能区、左右栏、底部悬浮画笔条、各面板浮层，
+ * 并负责初始化 store、加载文档批注、注册关闭守卫与文件拖放。
+ */
 export default function App(): JSX.Element {
   const init = useViewer((s) => s.init)
   const settings = useViewer((s) => s.settings)
@@ -224,7 +225,11 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
     }
   }, [])
 
-  /* ---------- 文档加载 ---------- */
+  /*
+   * ---------- 文档加载 ----------
+   * useDocument 负责 pdf.js 动态加载、密码重试与 26B1V12 的损坏修复流程；
+   * repairable / repairing / repairError / repair / dismissRepair 直接喂给下方的修复弹框。
+   */
   const {
     doc,
     error: docError,
@@ -686,12 +691,12 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
         {/* 左侧竖排工具条：批注工具 */}
         <LeftRail />
 
-        {/* 页面导航栏（缩略图/目录/搜索），可由左侧条开关 */}
+        {/* 页面导航栏（缩略图/目录/搜索），可由左侧条开关；分块未到时先占位 */}
         {showSidebar ? (
-        <Suspense fallback={null}>
-          <Sidebar doc={doc} width={210} />
-        </Suspense>
-      ) : null}
+          <Suspense fallback={null}>
+            <Sidebar doc={doc} width={210} />
+          </Suspense>
+        ) : null}
 
         <div className="app__viewer" ref={viewerRef}>
           {/*
@@ -704,6 +709,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
           <div className="app__main" ref={mainRef}>
           {/* 手绘模式下的 PPT 式墨迹工具条，悬浮在阅读区底部 */}
           {doc && viewSize.width > 0 ? (
+            /* DocumentView 分块含 pdf.js 渲染链路，加载时给一个明确的等待提示 */
             <Suspense
               fallback={
                 <div className="empty" data-doc-loading="1">
@@ -761,7 +767,12 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
         }}
       />
 
-      {/* 26B1V12：文件格式错误 / 损坏 —— 询问是否自动修复 */}
+      {/*
+       * 26B1V12：文件格式错误 / 损坏 —— 询问是否自动修复。
+       * 与密码框互斥（!needPassword），避免加密 PDF 同时弹两个对话框；
+       * 复用更新弹窗的 upd-mask / upd-card 样式，data-repair-dialog 供测试定位。
+       * 修复成功后 useDocument 会把 repairedPath 设为当前路径并重新加载，本弹框自动消失。
+       */}
       {repairable && !needPassword && (
         <div className="upd-mask" role="dialog" aria-modal="true" aria-labelledby="repair-title">
           <div className="upd-card" data-repair-dialog="1">
@@ -769,6 +780,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
             <p className="upd-sub">
               但是似乎可以修复 —— 常见于下载中断、传输截断或文件头损坏的 PDF。修复会另存一份副本，不会改动原文件。
             </p>
+            {/* 上次修复失败时把主进程返回的中文原因展示出来，便于用户决定是否重试 */}
             {repairError && <p className="upd-hint upd-hint--error">修复失败：{repairError}</p>}
             <div className="upd-actions">
               <button type="button" className="upd-btn upd-btn--primary" data-tb-id="repair-run" disabled={repairing} onClick={repair}>

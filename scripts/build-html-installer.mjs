@@ -143,6 +143,10 @@ RequestExecutionLevel admin
 ;   整个 app 解到临时目录，用户看到的就是「双击后半天没反应」。
 ;   zlib 解压速度是 LZMA 的十倍以上（体积从约 95 MB 增到约 143 MB），
 ;   换来安装窗口几乎立刻出现；文件写入阶段再由 installer-mode rename 免去二次复制。
+;
+; 26B1V12 曾试过改回 LZMA 并裁掉多余语言包（体积 142.7MB→89.1MB），
+; 26B1V13 又改回 zlib：实测 LZMA 解压让安装启动耗时接近一分钟，体积换速度不划算。
+; 结论：保持 zlib，不要再为缩小安装包改回 LZMA。
 SetCompressor /SOLID zlib
 VIProductVersion "${numeric}"
 VIAddVersionKey /LANG=2052 "ProductName" "${productName}"
@@ -191,6 +195,7 @@ SilentInstall silent
 AutoCloseWindow true
 ShowInstDetails nevershow
 RequestExecutionLevel admin
+; 与主安装器一致：26B1V12 试过 LZMA、26B1V13 改回 zlib（解压速度优先）
 SetCompressor /SOLID zlib
 VIProductVersion "${numeric}"
 VIAddVersionKey /LANG=2052 "ProductName" "${productName} 卸载程序"

@@ -11,13 +11,24 @@
  *
  * 之前三套都在同一个入口里静态 import，安装器窗口也要先解析并执行
  * 整个阅读器（pdf.js 等），点开安装包后窗口出现明显更慢。
+ *
+ * 26B1V11 起 index.html 在 #root 内先放一屏纯静态启动页，窗口创建即可见；
+ * 26B1V14 起主进程根据「这次要打开的文件」把格式写进 ?splash=pdf|png|...，
+ * 这里在 React 挂载前把静态启动页的图标换成对应类型的 SVG。
  */
 
-/* 26B1V14：启动页图标跟随「这次要打开的文件」格式（pdf / 图片） */
+/**
+ * 按 ?splash= 参数替换静态启动页图标（pdf 用默认橙色书本，图片用蓝色风景画）。
+ *
+ * 用内联 SVG 字符串而不再引一张图片：启动页要的是「零网络/零打包资源请求」，
+ * 主进程把窗口 show 出来时这一段 HTML 已经跟着 index.html 一起解析完。
+ */
 function applySplashIcon(): void {
   try {
+    /* 主进程已把 jpeg 归一成 jpg、tif 归一成 tiff（见 src/main/index.ts） */
     const ext = params.get('splash') || 'pdf'
     const isImage = /^(png|jpg|webp|bmp|gif|ico|tiff)$/.test(ext)
+    /* PDF 或未知格式直接用 index.html 里的默认图标，无需改动 */
     if (!isImage) return
     const box = document.getElementById('qx-splash-logo')
     if (!box) return
@@ -33,18 +44,22 @@ function applySplashIcon(): void {
   }
 }
 
+/* 启动模式全部从 URL 查询参数读（渲染层 contextIsolation 下拿不到 process.argv） */
 const params = new URLSearchParams(window.location.search)
 const uiMode = params.get('mode')
 const onboardingMode = params.get('page') === 'onboarding'
 
+/** 取 #root 容器；createRoot 会整体替换掉里面的静态启动页 */
 function requireRoot(): HTMLElement {
   const container = document.getElementById('root')
   if (!container) throw new Error('找不到 #root 容器')
   return container
 }
 
+/** 按启动模式并行拉起对应那一套渲染层，互不加载对方的重依赖 */
 async function boot(): Promise<void> {
   if (uiMode === 'installer' || uiMode === 'uninstall') {
+    /* 安装 / 卸载界面：只加载 React + InstallerUI + 安装器样式，不碰阅读器 */
     const [{ StrictMode }, { createRoot }, { InstallerUI }] = await Promise.all([
       import('react'),
       import('react-dom/client'),
@@ -60,6 +75,7 @@ async function boot(): Promise<void> {
   }
 
   if (onboardingMode) {
+    /* 首次设置向导：只加载向导与其样式 */
     const [{ StrictMode }, { createRoot }, { OnboardingWindow }] = await Promise.all([
       import('react'),
       import('react-dom/client'),
@@ -79,5 +95,6 @@ async function boot(): Promise<void> {
   await import('./reader-entry')
 }
 
+/* 先换启动页图标（同步、无依赖），再异步路由到对应模式 */
 applySplashIcon()
 void boot()

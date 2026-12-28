@@ -102,19 +102,23 @@
   cursor: pointer;
 }
 
-/* 放映模式只保留下方批注工具栏：右上角只留一个很淡的退出按钮，悬停才显眼 */
+/* 放映模式只保留下方批注工具栏：右上角隐藏文字标签，只留一个退出按钮 */
 .app.is-presenting .immersive-bar__label {
   display: none;
 }
 
+/*
+ * 26B1V10：原来这里 opacity:0.22 + 透明底，白纸上几乎看不见，用户找不到退出按钮。
+ * 改成常显的深色胶囊，保证在任意页面底色上都能一眼看到退出入口。
+ * 配套 App.tsx 把按钮文案改成「退出放映（Esc）」，明确告诉用户按 Esc 也能退。
+ */
 .app.is-presenting .immersive-bar {
-  /* 26B1V10：原来这里 opacity:0.22 + 透明底，白纸上几乎看不见，用户找不到退出按钮。
-     改成常显的深色胶囊，保证在任意页面底色上都能一眼看到退出入口。 */
   opacity: 1;
   padding: 4px 6px;
   background: rgb(20 22 28 / 0.62);
 }
 
+/* 放映模式下的退出按钮：半透明白边 + 缩小字号，在深色胶囊上醒目又不抢画面 */
 .app.is-presenting .immersive-bar__exit {
   height: 26px;
   border-color: rgb(255 255 255 / 0.6);
@@ -122,6 +126,7 @@
   font-size: 12px;
 }
 
+/* 鼠标悬停时再提亮一层，给出可点击反馈 */
 .app.is-presenting .immersive-bar__exit:hover {
   background: rgb(255 255 255 / 0.34);
 }

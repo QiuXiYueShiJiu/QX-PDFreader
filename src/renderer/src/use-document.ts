@@ -90,11 +90,19 @@ export function useDocument(filePath: string): DocState {
 
   /* 用户输入的打开密码；null = 还没输过（第一次加载不带密码） */
   const [password, setPassword] = useState<string | null>(null)
-  /* 26B1V12：修复后的副本路径（覆盖正在打开的文件，换文件时清掉） */
+  /*
+   * 26B1V12：修复后的副本路径。
+   * 修复成功后把它设为当前加载路径（覆盖 filePath），这样下面依赖 effectivePath
+   * 的 effect 会自动重新 getDocument；换文件时清空，避免把旧副本套到新文件上。
+   */
   const [repairedPath, setRepairedPath] = useState<string | null>(null)
   const effectivePath = repairedPath ?? filePath
 
-  /* 换文件时把上一次的密码与修复副本清掉，否则新文件会拿旧密码去试 */
+  /*
+   * 换文件时把「上一次的密码」和「上一次的修复副本」一起清掉：
+   * 否则新文件会拿旧密码去试，或者继续读上一个文件的修复副本。
+   * 依赖 filePath 而不是 effectivePath —— 修复副本切换不算换文件。
+   */
   useEffect(() => {
     setPassword(null)
     setRepairedPath(null)
@@ -124,6 +132,10 @@ export function useDocument(filePath: string): DocState {
       return
     }
 
+    /*
+     * cancelled 标记用于 effect 清理：切换文件 / 卸载时把上一次异步流程的结果丢弃，
+     * 避免慢加载的旧文档覆盖新文档状态。loaded / task 供清理函数释放资源。
+     */
     let cancelled = false
     let loaded: PDFDocumentProxy | null = null
     let task: { destroy: () => unknown } | null = null
@@ -131,8 +143,12 @@ export function useDocument(filePath: string): DocState {
     setState({ doc: null, error: null, loading: true })
     setLoading('正在解析文档…')
 
+    /**
+     * 统一处理加载失败：把错误写进状态栏与 DocState。
+     * 26B1V12：命中结构类关键词（且不含密码字样）时顺带置 repairable=true，
+     * App.tsx 据此弹出「是否自动修复」对话框；其余错误与旧版表现一致。
+     */
     const fail = (message: string): void => {
-      /* 26B1V12：结构类错误标记为「也许可以修复」，其余错误照旧 */
       const lower = message.toLowerCase()
       const repairable =
         /invalid pdf|missing pdf|xref|format ?error|unexpected response|corrupt|no pdf|empty|结构/.test(lower) &&
@@ -142,7 +158,12 @@ export function useDocument(filePath: string): DocState {
       setError(`无法打开文档：${message}`)
     }
 
+    /*
+     * 用立即执行的 async 函数包住加载流程：React effect 的回调本身不能是 async，
+     * 而这里需要 await 动态 import('pdfjs-dist') 与 docTask.promise。
+     */
     void (async () => {
+      /* 首屏瘦身（26B1V11）：pdfjs-dist 只在真要打开文档时才加载，主包不含它 */
       let pdfjsLib: typeof import('pdfjs-dist')
       try {
         pdfjsLib = await import('pdfjs-dist')
@@ -151,6 +172,7 @@ export function useDocument(filePath: string): DocState {
         return
       }
       if (cancelled) return
+      /* worker 由 Vite 以 ?url 产出，交给 pdf.js 在独立线程里解析页面 */
       pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 
       let docTask: ReturnType<typeof pdfjsLib.getDocument>
@@ -227,36 +249,44 @@ export function useDocument(filePath: string): DocState {
       if (task) void task.destroy()
     }
   }, [effectivePath, password, setLoading, setError])
+  /* 依赖：换文件/修复副本（effectivePath）或改密码（password）时重新加载；
+     setLoading / setError 是 store 的稳定 selector，放进来满足 lint 且不会触发多余重载。 */
 
   /*
    * submitPassword 用闭包里的 setPassword 覆盖占位实现：
-   * 密码一进 state，下面的 effect（依赖里有 password）就会重新 getDocument。
+   * 密码一进 state，上面的 effect（依赖里有 password）就会重新 getDocument。
    */
   /*
    * 26B1V12：点「修复」→ 主进程重建 xref 另存副本 → 用副本路径重新加载。
    * 修复失败把原因留在 repairError，弹框里显示。
+   * 注意 source 取 effectivePath：如果已经加载过一次修复副本，不会拿副本再修一遍之外的路径。
    */
   const repair = (): void => {
     const source = effectivePath
     setState({ repairing: true, repairError: null })
     void (async () => {
       try {
+        /* 走 preload 暴露的 doc.repairPdf → 主进程 pdf:repair IPC */
         const res = await window.pdfApp.doc.repairPdf(source)
         if (!res.ok || !res.path) {
           setState({ repairing: false, repairError: res.error ?? '修复失败' })
           return
         }
+        /* 清掉错误标记并进入 loading；setRepairedPath 会触发上面的 effect 重新打开副本 */
         setState({ repairing: false, repairable: false, repairError: null, error: null, loading: true })
         setRepairedPath(res.path)
       } catch (error) {
+        /* IPC 异常（如 preload 未就绪）也转成弹框里的文案，不让按钮卡在「正在修复」 */
         setState({ repairing: false, repairError: error instanceof Error ? error.message : String(error) })
       }
     })()
   }
 
+  /** 放弃修复：仅关闭提示与错误文案，原文件保持原样 */
   const dismissRepair = (): void => setState({ repairable: false, repairError: null })
 
   return {
+    /* 状态字段原样透出，三个动作覆写占位实现 */
     ...state,
     submitPassword: (next: string) => setPassword(next),
     repair,

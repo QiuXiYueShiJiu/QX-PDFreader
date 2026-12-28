@@ -381,6 +381,11 @@ app.whenReady().then(async () => {
      * 26B1V09：旧版本把所有格式都指向同一个 ProgID + 主程序图标。
      * 对用户已经勾选过的格式，只刷新 ProgID 的 DefaultIcon 为各自格式的图标；
      * 不写 .ext 默认值、不碰 UserChoice，避免改变用户后来选的默认程序。
+     *
+     * 26B1V10：refreshAssociationIcons 已全异步，并接收 userData 下的标记文件
+     * assoc-icons.json —— 内容与当前图标方案 + 勾选集合一致时直接返回，
+     * 因此绝大多数启动是零 reg.exe 子进程，不再卡住刚出来的窗口。
+     * 这里用 void + .catch 只挂后台、不阻塞 setTimeout 里的后续维护任务。
      */
     if (process.platform === 'win32') {
       void refreshAssociationIcons(
@@ -847,8 +852,11 @@ function isPathAllowed(p: string): boolean {
   if (allowedDocPaths.has(full)) return true
   const ud = app.getPath('userData')
   /*
-   * 工作副本（pages/）与图片缓存（image-cache/）在 userData 之下，
+   * 工作副本（pages/）、图片缓存（image-cache/）、修复副本（repaired/）都在 userData 之下，
    * 判定交给 isPathInside —— 分隔符与「前缀≠包含」两个坑都由它统一处理。
+   *
+   * 26B1V14：补上 'repaired'。26B1V12 的损坏 PDF 修复结果写在 userData/repaired/，
+   * 若不放进白名单，pdf-file:// 协议会返回 403，修复完依然打不开副本。
    */
   for (const sub of ['pages', 'image-cache', 'repaired']) {
     if (isPathInside(join(ud, sub), p)) return true
@@ -1542,7 +1550,13 @@ function createMainWindow(): void {
    */
   const searchParts: string[] = []
   if (process.argv.includes('--test-hooks')) searchParts.push('test-hooks=1')
-  /* 26B1V14：启动页图标跟随「这次要打开的文件」格式 */
+  /*
+   * 26B1V14：启动页图标跟随「这次要打开的文件」格式。
+   * 从命令行参数里挑第一个存在且后缀受支持的文件（DETACHED_FILE 优先），
+   * 把后缀通过 ?splash= 传给渲染层 main.tsx，在 React 挂载前替换静态启动页图标。
+   *   · jpeg 归一为 jpg、tif 归一为 tiff，与 main.tsx 的正则保持一致；
+   *   · 只读 argv + existsSync，不读文件内容，几乎零开销，不拖慢首屏。
+   */
   {
     const candidates = [DETACHED_FILE, ...process.argv.slice(1)].filter(
       (a): a is string => typeof a === 'string' && /\.(pdf|png|jpe?g|webp|bmp|gif|ico|tiff?)$/i.test(a)
@@ -3291,7 +3305,11 @@ function registerIpc(): void {
    *   · 渲染层只需要 await 一个字符串，不用维护一套模态状态机。
    * 返回 'save' | 'discard' | 'cancel'。
    */
-  /* 26B1V12：损坏 PDF 的修复（重建 xref，另存副本，不动原文件） */
+  /*
+   * 26B1V12：损坏 PDF 的修复（重建 xref，另存副本，不动原文件）。
+   * 副本统一写进 userData/repaired/（该目录已在 isPathAllowed 白名单里，见 26B1V14），
+   * 修好后渲染层把 returned path 设为 effectivePath 重新打开。
+   */
   ipcMain.handle('pdf:repair', async (_e, filePath: unknown) => {
     if (typeof filePath !== 'string' || !filePath.trim()) return { ok: false, error: '路径无效' }
     const outDir = join(app.getPath('userData'), 'repaired')

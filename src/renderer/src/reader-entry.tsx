@@ -50,7 +50,14 @@ import './styles/layout-office.css'
 import './styles/immersive.css'
 
 /*
- * ---------- 自动化测试挂钩 ----------
+ * 首启向导跑在独立窗口里（主进程用 ?page=onboarding 打开）。
+ * 这个分支必须在挂 App 之前判掉：App 一挂载就会主动去开主界面那一套
+ * store、监听、缩略图逻辑，而向导窗口里一个都不需要。
+ */
+const onboardingMode = new URLSearchParams(window.location.search).get('page') === 'onboarding'
+
+/*
+ * ---------- 自动化测试挂钩开关 ----------
  *
  * 把 store 与笔迹编解码挂到 window，供 tools/ 下的验证脚本
  * 直接读写数据层。为什么需要它：
@@ -63,16 +70,13 @@ import './styles/immersive.css'
  *   拿不到 process，而 location.search 始终可用。
  *   生产包正常打开时不会带这个参数，因此等于没有后门。
  */
-/*
- * 首启向导跑在独立窗口里（主进程用 ?page=onboarding 打开）。
- * 这个分支必须在挂 App 之前判掉：App 一挂载就会主动去开主界面那一套
- * store、监听、缩略图逻辑，而向导窗口里一个都不需要。
- */
-const onboardingMode = new URLSearchParams(window.location.search).get('page') === 'onboarding'
-
 const exposeTestHooks = new URLSearchParams(window.location.search).get('test-hooks') === '1'
 
-/** 测试挂钩：仅在 ?test-hooks=1 时动态加载——生产包首屏不解析 pdf.js / 工具箱。 */
+/**
+ * 测试挂钩：仅在 ?test-hooks=1 时动态加载——生产包首屏不解析 pdf.js / 工具箱。
+ * 26B1V11：这些模块以前是文件顶部的静态 import，导致测试挂钩把整包重依赖
+ * 拖进首屏；现在改成 Promise.all 并行动态导入，正常启动完全不会碰它们。
+ */
 async function installTestHooks(): Promise<void> {
   const [pdfjsLib, pdfTools, pdfCompare, pdfBatchMod, marketValidate, ink] = await Promise.all([
     import('pdfjs-dist'),
@@ -153,17 +157,6 @@ if (!container) throw new Error('找不到 #root 容器')
 const rootEl: HTMLElement = container
 
 /*
- * ---------- 资源管理器缩略图客户端 ----------
- *
- * 两个入口共用一份渲染代码（`./thumb.ts`）：
- *   ① `--render-thumb` 启动（shell 提供器唤起）：只渲染首页 → 交回 dataURL → 主进程写盘退出。
- *      ★ 这种模式**不挂 React**（见文件末尾的 bootstrap）：挂载整套界面只会拖慢启动，
- *      而且 App 挂载后会 `app:renderer-ready`，主进程会把待打开文件推过来 ——
- *      等于为了渲一张缩略图顺手把整个文档加载一遍。
- *   ② 正常启动：文档打开后顺手把首页缩略图写进缓存，用户在资源管理器里马上就能看到。
- *      用 store 订阅而不是改组件，避免把「顺带做的事」散进渲染路径。
- */
-/*
  * 窗口级错误统一上报。
  *
  * ★ 打包版没有控制台，渲染层的 window.onerror / unhandledrejection
@@ -203,12 +196,23 @@ async function bootstrap(): Promise<void> {
     return
   }
 
-  /* 缩略图窗口由主进程以 ?thumb=1 打开：用查询参数同步判断，
-     不再在挂载前 await 一次 IPC（那会让首屏至少多等一个来回）。 */
+  /*
+   * ---------- 资源管理器缩略图客户端 ----------
+   *
+   * 两个入口共用一份渲染代码（`./thumb.ts`）：
+   *   ① 缩略图窗口由主进程以 ?thumb=1 打开：只渲染首页 → 交回 dataURL → 主进程写盘退出。
+   *      26B1V11：用查询参数同步判断，不再在挂载前 await 一次 IPC（那会让首屏多等一个来回），
+   *      而且这种模式**不挂 React**（见下方 return）：挂载整套界面只会拖慢启动，
+   *      且 App 挂载后会 app:renderer-ready，主进程会把待打开文件推过来，
+   *      等于为了渲一张缩略图顺手把整个文档加载一遍。
+   *   ② 正常启动：文档打开后顺手把首页缩略图写进缓存，用 store 订阅实现，
+   *      不把「顺带做的事」散进渲染组件。
+   */
   const thumbQuery = new URLSearchParams(window.location.search).get('thumb') === '1'
   if (api?.thumb) {
     let pdfPath = ''
     let width = 512
+    /* 26B1V11：thumbMode 直接取自同步的查询参数，不再 await api.thumb.task() */
     const thumbMode = thumbQuery
     if (thumbMode) {
       try {
@@ -271,6 +275,11 @@ async function bootstrap(): Promise<void> {
 }
 
 hookErrorReporting()
+/*
+ * 26B1V11：测试挂钩与正常启动分两条路。
+ * 挂钩装完（无论成功失败）再 bootstrap，避免用例抢在 __store / __pdfTools
+ * 挂载前开跑；正常启动完全不加载那些测试专用模块，首屏更快。
+ */
 if (exposeTestHooks) {
   void installTestHooks().finally(() => void bootstrap())
 } else {

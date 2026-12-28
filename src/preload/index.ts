@@ -419,7 +419,11 @@ const api = {
     confirmUnsaved: (fileName: string): Promise<'save' | 'discard' | 'cancel'> =>
       invoke('doc:confirm-unsaved', fileName),
 
-    /** 26B1V12：损坏 PDF 自动修复（成功返回修复后副本路径） */
+    /**
+     * 26B1V12：损坏 PDF 自动修复（重建 xref 另存副本，不覆盖原文件）。
+     * 成功时 path 为 userData/repaired 下的副本绝对路径，action 是修复动作说明；
+     * 失败时 error 带中文原因，供修复弹框直接展示。
+     */
     repairPdf: (filePath: string): Promise<{ ok: boolean; path?: string; action?: string; error?: string }> =>
       invoke('pdf:repair', filePath)
   },

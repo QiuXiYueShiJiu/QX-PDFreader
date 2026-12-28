@@ -147,7 +147,10 @@ export interface PdfAppApi {
     >
     /** 有未保存编辑时的原生三选一：保存为 PDF / 不保存 / 取消 */
     confirmUnsaved: (fileName: string) => Promise<'save' | 'discard' | 'cancel'>
-    /** 26B1V12：损坏 PDF 自动修复 */
+    /**
+     * 26B1V12：损坏 PDF 自动修复（重建 xref，另存 userData/repaired 下的副本）。
+     * ok=true 时 path 为副本路径，渲染层据此重新加载；否则看 error。
+     */
     repairPdf: (filePath: string) => Promise<{ ok: boolean; path?: string; action?: string; error?: string }>
   }
   app: {

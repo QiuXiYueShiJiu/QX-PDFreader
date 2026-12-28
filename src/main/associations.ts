@@ -130,40 +130,48 @@ async function notifyShell(): Promise<void> {
 }
 
 /**
+ * 生成「图标刷新标记」的内容：记录当前图标方案版本 + 已刷新过的后缀集合。
+ *
+ * 26B1V10 之前每次启动都盲刷六十来条注册表，属于无谓开销；有了标记，
+ * 正常启动只读一次本地小文件、零 reg.exe 子进程，
+ * 只有升级（SCHEMA 变化）或用户改勾选（后缀集合变化）后才刷一次。
+ */
+const ASSOC_ICON_SCHEMA = '26B1V09-per-format'
+export function assocIconStamp(exts: string[]): string {
+  /* 先按 ASSOC_EXTS 固定顺序过滤，保证勾选集合相同就得到同一个字符串 */
+  return ASSOC_ICON_SCHEMA + '|' + ASSOC_EXTS.filter((e) => exts.includes(e)).join(',')
+}
+
+/**
  * 只刷新「已经勾过的格式」的 ProgID 图标，不碰 `.ext` 默认值与 UserChoice。
  *
  * 用途：旧版本把统一软件图标写进了 ProgID；升级到 26B1V09 后启动时调一次，
  * 用户无需去设置页重新勾选就能看到 PDF / PNG / JPG 各自的图标。
+ * 26B1V10 改为全异步（不再 execFileSync 阻塞主进程），并用 markerPath 去重。
  */
-/**
- * 刷新标记文件的内容：记录「已经按哪种图标方案刷新过哪些后缀」。
- * 26B1V10 之前每次启动都盲刷六十来条注册表，属于无谓开销；有了标记，
- * 正常启动零子进程，只有升级/改勾选后才刷一次。
- */
-const ASSOC_ICON_SCHEMA = '26B1V09-per-format'
-export function assocIconStamp(exts: string[]): string {
-  return ASSOC_ICON_SCHEMA + '|' + ASSOC_EXTS.filter((e) => exts.includes(e)).join(',')
-}
-
 export async function refreshAssociationIcons(
   exts: string[],
   markerPath?: string
 ): Promise<void> {
+  /* 非 Windows 没有 reg.exe / 注册表关联，直接返回 */
   if (process.platform !== 'win32') return
   const wanted = ASSOC_EXTS.filter((ext) => exts.includes(ext))
   if (wanted.length === 0) return
   const stamp = assocIconStamp(wanted)
   if (markerPath) {
     try {
+      /* 标记与当前 stamp 一致 = 已经刷过，直接跳过 */
       if (readFileSync(markerPath, 'utf8') === stamp) return
     } catch {
-      /* 还没有标记：第一次跑 */
+      /* 还没有标记文件：第一次跑 */
     }
   }
   for (const ext of wanted) {
+    /* 重写 ProgID 主要是为了更新 DefaultIcon；打开命令仍指向当前 exe */
     await writeProgId(ext, process.execPath)
     const info = assocIconInfo(ext)
     if (!info) continue
+    /* SystemFileAssociations 下的 OpenWithProgids 让「打开方式」列表出现该格式自己的 ProgID */
     await reg([
       'add',
       `HKCU\\Software\\Classes\\SystemFileAssociations\\${ext}\\OpenWithProgids`,
@@ -179,6 +187,7 @@ export async function refreshAssociationIcons(
   await notifyShell()
   if (markerPath) {
     try {
+      /* 全部成功后才写标记；中途失败下次启动会重试 */
       writeFileSync(markerPath, stamp, 'utf8')
     } catch {
       /* 标记写不进去只是下次会再刷一遍，不影响功能 */
@@ -274,6 +283,7 @@ export async function applyAssociations(
       ASSOC_EXTS.map((ext) => assocIconInfo(ext)?.progId).filter((id): id is string => Boolean(id))
     )
     for (const progId of allProgIds) {
+      /* 未 await：与 V10 异步化后的现有行为保持一致（发出即不管的删除） */
       if (!usedProgIds.has(progId)) reg(['delete', `HKCU\\Software\\Classes\\${progId}`, '/f'])
     }
     /* 老版本 1.0.x 的统一图片 ProgID，已由独立 ProgID 取代 */
@@ -286,6 +296,7 @@ export async function applyAssociations(
     for (const ext of ASSOC_EXTS) {
       const info = assocIconInfo(ext)
       if (!info) continue
+      /* 未 await：与 V10 异步化后的现有行为保持一致 */
       if (wanted.includes(ext)) setValue(`${CAP_KEY}\\FileAssociations`, ext, info.progId)
       else reg(['delete', `${CAP_KEY}\\FileAssociations`, '/v', ext, '/f'])
     }
