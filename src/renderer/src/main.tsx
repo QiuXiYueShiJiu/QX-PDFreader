@@ -17,6 +17,19 @@
  * 这里在 React 挂载前把静态启动页的图标换成对应类型的 SVG。
  */
 
+/* 启动模式全部从 URL 查询参数读（渲染层 contextIsolation 下拿不到 process.argv） */
+const params = new URLSearchParams(window.location.search)
+const uiMode = params.get('mode')
+const onboardingMode = params.get('page') === 'onboarding'
+
+/*
+ * 26B1V15：非阅读器模式（安装 / 卸载 / 首启向导）不需要「正在启动…」占位屏，
+ * 在 React 挂载前同步移除，避免安装窗口先闪一下阅读器启动页。
+ */
+if (uiMode === 'installer' || uiMode === 'uninstall' || onboardingMode) {
+  document.getElementById('root')?.replaceChildren()
+}
+
 /**
  * 按 ?splash= 参数替换静态启动页图标（pdf 用默认橙色书本，图片用蓝色风景画）。
  *
@@ -43,11 +56,6 @@ function applySplashIcon(): void {
     /* 启动页只是装饰，失败不影响流程 */
   }
 }
-
-/* 启动模式全部从 URL 查询参数读（渲染层 contextIsolation 下拿不到 process.argv） */
-const params = new URLSearchParams(window.location.search)
-const uiMode = params.get('mode')
-const onboardingMode = params.get('page') === 'onboarding'
 
 /** 取 #root 容器；createRoot 会整体替换掉里面的静态启动页 */
 function requireRoot(): HTMLElement {

@@ -68,7 +68,23 @@
       "!**/example/**",
       "!**/examples/**",
       "!**/.bin/**",
-      "!**/@napi-rs/**"
+      "!**/@napi-rs/**",
+      "!node_modules/tesseract.js/**",
+      "!node_modules/tesseract.js-core/**",
+      "!node_modules/pdfjs-dist/**",
+      "!node_modules/react/**",
+      "!node_modules/react-dom/**",
+      "!node_modules/scheduler/**",
+      "!node_modules/lucide-react/**",
+      "!node_modules/zustand/**",
+      "!node_modules/zlibjs/**",
+      "!node_modules/bmp-js/**",
+      "!node_modules/idb-keyval/**",
+      "!node_modules/is-electron/**",
+      "!node_modules/is-url/**",
+      "!node_modules/opencollective-postinstall/**",
+      "!node_modules/regenerator-runtime/**",
+      "!node_modules/wasm-feature-detect/**"
     ],
     "win": {
       "target": [
@@ -153,9 +169,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "秋夕-PDF阅读器",
-      "artifactName": "秋夕-PDF阅读器-26B1V14-安装程序.${ext}",
+      "artifactName": "秋夕-PDF阅读器-26B1V15-安装程序.${ext}",
       "include": "build/installer.nsh",
-      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V14"
+      "uninstallDisplayName": "秋夕-PDF阅读器 26B1V15"
     },
     "afterPack": "scripts/after-pack.mjs",
     "extraResources": [
@@ -226,8 +242,8 @@
       "artifactName": "QX-PDFreader-${buildVersion}-${arch}.${ext}",
       "synopsis": "秋夕-PDF阅读器（Linux 版）"
     },
-    "buildVersion": "26B1V14"
+    "buildVersion": "26B1V15"
   },
-  "buildVersion": "26B1V14",
+  "buildVersion": "26B1V15",
   "productName": "秋夕-PDF阅读器"
 }

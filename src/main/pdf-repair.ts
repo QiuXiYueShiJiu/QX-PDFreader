@@ -57,9 +57,15 @@ export function isRepairablePdfError(name: string | undefined, message: string):
  * 首行是 0 号自由对象；`startxref` 给出 xref 表相对文件头的字节偏移，
  * trailer 的 /Root 指向根对象编号，pdf.js 从这三处重新组装文档。
  */
+/** 可修复文件的体积上限（256 MB）：超过就放弃，避免低配机器解码时 OOM */
+const MAX_REPAIR_BYTES = 256 * 1024 * 1024
+/** xref 对象号上限（20 万）：恶意/损坏文件里写一个 999999999 号对象会让循环分配上亿行 */
+const MAX_OBJECT_NUMBER = 200_000
+
 export function rebuildPdf(buffer: Buffer): { data: Buffer; action: string } {
   /* 太短的文件连 PDF 头 + 一个对象都放不下，直接拒绝 */
   if (buffer.length < 64) throw new Error('文件太小，几乎没有内容')
+  if (buffer.length > MAX_REPAIR_BYTES) throw new Error('文件超过 256 MB，暂不支持自动修复')
   let work = buffer
   const notes: string[] = []
 
@@ -111,6 +117,8 @@ export function rebuildPdf(buffer: Buffer): { data: Buffer; action: string } {
 
   // 4) 重建 xref：按对象号从 0 到 maxObj 逐行写出，缺失的编号标记为 f（free）
   const maxObj = Math.max(...offsets.keys())
+  /* 安全护栏：对象号过大时直接拒绝，防止构造出的畸形 PDF 把内存打爆 */
+  if (maxObj > MAX_OBJECT_NUMBER) throw new Error('对象编号异常（超过 20 万），无法安全修复')
   const lines: string[] = ['xref', `0 ${maxObj + 1}`]
   /* 0 号对象永远是自由链表头，生成号 65535 */
   lines.push('0000000000 65535 f ')

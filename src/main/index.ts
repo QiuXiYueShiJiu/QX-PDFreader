@@ -2565,10 +2565,27 @@ function registerIpcRest(): void {
       return { ok: false, error: '当前版本不再由程序安装更新，请前往官网下载页手动下载' }
     })
 
-    /** 在浏览器里打开 release 页面，供用户自己看说明/手动下载 */
+    /**
+     * 在浏览器里打开官网下载页，供用户自己看说明/手动下载。
+     * 26B1V15：收紧为只允许官网下载页与 GitHub Release 域名，
+     * 防止渲染层被注入后借这个通道拉起任意外部网站（纵深防御）。
+     */
     ipcMain.handle('app:update-open-page', (_e, url: unknown) => {
       const target = String(url ?? '')
-      if (!/^https:\/\//i.test(target)) return false
+      let parsed: URL
+      try {
+        parsed = new URL(target)
+      } catch {
+        return false
+      }
+      if (parsed.protocol !== 'https:') return false
+      const allowed =
+        parsed.origin === 'https://xn--6rso4u4lc86ad09c.top' ||
+        parsed.origin === 'https://github.com'
+      if (!allowed) {
+        crashLog('update-open-page-blocked', target.slice(0, 120))
+        return false
+      }
       void shell.openExternal(target)
       return true
     })

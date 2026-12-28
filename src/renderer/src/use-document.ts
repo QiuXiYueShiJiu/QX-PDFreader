@@ -127,8 +127,20 @@ export function useDocument(filePath: string): DocState {
        * 踩坑记录：加密 PDF 弹出密码框后点「取消」= closeActiveTab()，filePath 变空串
        * 走到这里只清了 doc/error/loading，needPassword 仍是 true，于是密码框永远关不掉
        * ——用户看到的现象是「取消键按不了」，其实按了、tab 也关了，框还在。
+       *
+       * 26B1V15：同理补齐 repairable / repairing / repairError。否则损坏 PDF 弹出
+       * 修复提示后直接关掉标签页，修复弹框会残留在空状态界面上。
        */
-      setState({ doc: null, error: null, loading: false, needPassword: false, wrongPassword: false })
+      setState({
+        doc: null,
+        error: null,
+        loading: false,
+        needPassword: false,
+        wrongPassword: false,
+        repairable: false,
+        repairing: false,
+        repairError: null
+      })
       return
     }
 

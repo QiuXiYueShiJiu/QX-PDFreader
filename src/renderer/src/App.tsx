@@ -805,7 +805,7 @@ const closeActiveTab = useViewer((s) => s.closeActiveTab)
 
       {/* 启动声明：右下角浮层，可见主题自适应，可勾选不再提示 */}
       <DisclaimerToast />
-      {/* 版本更新：右下角浮层，自动下载、下完再问装不装 */}
+      {/* 版本更新：只提示并给官网下载页链接，程序不自动下载或安装（26B1V01 起） */}
       <UpdateDialog />
       <Suspense fallback={null}>
         <FeatureTour open={tourOpen} onClose={closeTour} />

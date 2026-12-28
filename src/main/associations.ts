@@ -283,8 +283,8 @@ export async function applyAssociations(
       ASSOC_EXTS.map((ext) => assocIconInfo(ext)?.progId).filter((id): id is string => Boolean(id))
     )
     for (const progId of allProgIds) {
-      /* 未 await：与 V10 异步化后的现有行为保持一致（发出即不管的删除） */
-      if (!usedProgIds.has(progId)) reg(['delete', `HKCU\\Software\\Classes\\${progId}`, '/f'])
+      /* 26B1V15：V10 异步化时漏了 await，补齐以免与后续 notifyShell 竞争 */
+      if (!usedProgIds.has(progId)) await reg(['delete', `HKCU\\Software\\Classes\\${progId}`, '/f'])
     }
     /* 老版本 1.0.x 的统一图片 ProgID，已由独立 ProgID 取代 */
     await reg(['delete', 'HKCU\\Software\\Classes\\QiuXiImage', '/f'])
@@ -296,9 +296,9 @@ export async function applyAssociations(
     for (const ext of ASSOC_EXTS) {
       const info = assocIconInfo(ext)
       if (!info) continue
-      /* 未 await：与 V10 异步化后的现有行为保持一致 */
-      if (wanted.includes(ext)) setValue(`${CAP_KEY}\\FileAssociations`, ext, info.progId)
-      else reg(['delete', `${CAP_KEY}\\FileAssociations`, '/v', ext, '/f'])
+      /* 26B1V15：同样补齐 await，保证返回 ok 时 Capabilities 已写完 */
+      if (wanted.includes(ext)) await setValue(`${CAP_KEY}\\FileAssociations`, ext, info.progId)
+      else await reg(['delete', `${CAP_KEY}\\FileAssociations`, '/v', ext, '/f'])
     }
     await reg([
       'add',
