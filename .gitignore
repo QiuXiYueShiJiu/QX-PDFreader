@@ -34,3 +34,5 @@ docs/_scan-tmp/
 .DS_Store
 Thumbs.db
 desktop.ini
+# 冒烟测试 / 资源管理器缩略图缓存
+QiuxiPdfThumbs/
